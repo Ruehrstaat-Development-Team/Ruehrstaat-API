@@ -16,6 +16,7 @@ import (
 	"ruehrstaat-backend/constants"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/logging"
+	"ruehrstaat-backend/services/media"
 	"ruehrstaat-backend/services/moria"
 	"runtime"
 	"strconv"
@@ -126,6 +127,12 @@ func setup() (*http.Server, error) {
 	if err := runStartupPhase("redis", cache.Initialize); err != nil {
 		return nil, err
 	}
+
+	log.Println("Startup phase: media")
+	if err := media.Init(os.Getenv("UPLOAD_DIR"), os.Getenv("UPLOAD_MAX_BYTES"), os.Getenv("JWT_IDENTITY_SECRET")); err != nil {
+		return nil, fmt.Errorf("startup phase media: %w", err)
+	}
+	log.Println("Startup phase complete: media")
 
 	if os.Getenv("MORIA_ENABLED") == "true" {
 		log.Println("Startup phase: moria")

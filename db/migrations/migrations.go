@@ -29,6 +29,7 @@ var migrations = []Migration{
 	migrationUserEmailNormalizedTrimmedUnique,
 	migrationFido2DisplayNameUserScopedUnique,
 	migrationUserEditorRole,
+	migrationMediaAssets,
 }
 
 type runtimeSchemaRequirement struct {

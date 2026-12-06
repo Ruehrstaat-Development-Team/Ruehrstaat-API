@@ -12,3 +12,6 @@ backend.log
 security_audit.log
 prod-docker-compose.yml
 .env.live
+
+# Local image uploads (UPLOAD_DIR)
+/data/

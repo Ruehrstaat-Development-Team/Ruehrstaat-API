@@ -68,6 +68,7 @@ func Initialize() error {
 			&entities.ApiToken{},
 			&entities.AccessTokenJTI{},
 			&entities.Carrier{},
+			&entities.MediaAsset{},
 		)
 		if err != nil {
 			return fmt.Errorf("auto migrate database schema: %w", err)
