@@ -25,7 +25,8 @@ func getAllCarriers(c *gin.Context) {
 
 	if user.IsAdmin || (token != nil && token.HasFullReadAccess) {
 		allCarriers := []entities.Carrier{}
-		if res := db.DB.Find(&allCarriers).Preload("Owner").Order("name ASC"); res.Error != nil {
+		// Find runs the query, so Preload and Order have to come before it.
+		if res := db.DB.Preload("Owner").Order("name ASC").Find(&allCarriers); res.Error != nil {
 			c.Error(res.Error)
 			errors.ReturnWithError(c, carrier.ErrInternalServerError)
 			return
