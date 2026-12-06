@@ -1,7 +1,6 @@
 package moria
 
 import (
-	"ruehrstaat-backend/auth"
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/logging"
 	"ruehrstaat-backend/serialize"
@@ -18,12 +17,9 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	moriaApi.GET("/info", getMoriaInfo)
 }
 
+// Public: it only names the media host and its file scheme, and every visitor's browser loads
+// the carrier images from that host anyway, so visitors need it to see them too.
 func getMoriaInfo(c *gin.Context) {
-	if _, err := auth.RequireSessionBoundAuth(c); err != nil {
-		errors.ReturnWithError(c, err)
-		return
-	}
-
 	moriaInfo := moria.GetMoriaInfo()
 	if moriaInfo == nil {
 		errors.ReturnWithError(c, moria.ErrMoriaDisabled)
