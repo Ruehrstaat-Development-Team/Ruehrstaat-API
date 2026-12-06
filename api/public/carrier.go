@@ -43,16 +43,22 @@ func publicGetAllCarriersSortedByCategory(c *gin.Context) {
 		return
 	}
 
+	// The query already returns the display order (category, then name). Group in that order:
+	// ranging over a map would shuffle the groups, since Go randomises map iteration.
+	categories := []entities.CarrierCategory{}
 	carriersByCategory := map[entities.CarrierCategory][]entities.Carrier{}
 	for _, carrier := range tmpCarriers {
+		if _, seen := carriersByCategory[carrier.Category]; !seen {
+			categories = append(categories, carrier.Category)
+		}
 		carriersByCategory[carrier.Category] = append(carriersByCategory[carrier.Category], carrier)
 	}
 
-	carriersSlice := make([]entities.CarriersByCategory, 0, len(carriersByCategory))
-	for category, carriers := range carriersByCategory {
+	carriersSlice := make([]entities.CarriersByCategory, 0, len(categories))
+	for _, category := range categories {
 		carriersSlice = append(carriersSlice, entities.CarriersByCategory{
 			Category: string(category),
-			Carriers: carriers,
+			Carriers: carriersByCategory[category],
 		})
 	}
 
