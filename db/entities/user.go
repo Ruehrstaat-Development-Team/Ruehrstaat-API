@@ -83,12 +83,13 @@ type User struct {
 	SquadronRank     SquadronRank `gorm:"type:varchar(255);default:none"`
 }
 
+// BeforeSave derives membership from the rank. A new user's rank is still empty here (the column default
+// applies only in the database), and empty means no rank.
 func (u *User) BeforeSave(tx *gorm.DB) (err error) {
-	if u.SquadronRank == SquadronRankNone {
-		u.IsSquadronMember = false
-	} else {
-		u.IsSquadronMember = true
+	if u.SquadronRank == "" {
+		u.SquadronRank = SquadronRankNone
 	}
+	u.IsSquadronMember = u.SquadronRank != SquadronRankNone
 	return nil
 }
 

@@ -33,6 +33,28 @@ func TestBeforeSaveDerivesMembershipFromRank(t *testing.T) {
 	}
 }
 
+func TestBeforeSaveTreatsEmptyRankAsNone(t *testing.T) {
+	// A freshly registered user has no rank set on the struct.
+	user := &User{}
+	if err := user.BeforeSave(nil); err != nil {
+		t.Fatal(err)
+	}
+	if user.IsSquadronMember {
+		t.Fatal("a new user without rank should not be a squadron member")
+	}
+	if user.SquadronRank != SquadronRankNone {
+		t.Fatalf("rank = %q, want %q", user.SquadronRank, SquadronRankNone)
+	}
+
+	stale := &User{IsSquadronMember: true}
+	if err := stale.BeforeSave(nil); err != nil {
+		t.Fatal(err)
+	}
+	if stale.IsSquadronMember {
+		t.Fatal("membership without rank should be cleared")
+	}
+}
+
 func TestStaffAndMembersAccess(t *testing.T) {
 	cases := []struct {
 		name          string
