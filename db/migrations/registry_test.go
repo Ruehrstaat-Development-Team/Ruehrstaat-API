@@ -10,6 +10,7 @@ func TestMigrationRegistryInvariants(t *testing.T) {
 		migrationUserEmailCaseInsensitiveUniqueID:   false,
 		migrationUserEmailNormalizedTrimmedUniqueID: false,
 		migrationFido2DisplayNameUserScopedUniqueID: false,
+		migrationUserEditorRoleID:                   false,
 	}
 	seen := make(map[string]struct{}, len(migrations))
 

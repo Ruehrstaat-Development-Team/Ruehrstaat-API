@@ -33,6 +33,7 @@ func (s *UserSerializer) Serialize(user entities.User) interface{} {
 	}
 	if s.Full {
 		obj.Add("isAdmin", user.IsAdmin)
+		obj.Add("isEditor", user.IsEditor)
 		obj.Add("isBanned", user.IsBanned)
 	}
 

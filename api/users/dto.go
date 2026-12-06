@@ -1,5 +1,7 @@
 package users
 
+import "ruehrstaat-backend/db/entities"
+
 type editUserBody struct {
 	Email    string `json:"email"`
 	Nickname string `json:"nickname"`
@@ -7,6 +9,9 @@ type editUserBody struct {
 
 	IsBanned *bool `json:"isBanned"`
 	IsAdmin  *bool `json:"isAdmin"`
+	IsEditor *bool `json:"isEditor"`
+
+	SquadronRank *entities.SquadronRank `json:"squadronRank"`
 }
 
 type changeEmailBody struct {

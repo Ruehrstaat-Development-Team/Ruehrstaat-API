@@ -63,6 +63,19 @@ func RequireSessionBoundAdmin(ctx *gin.Context) (*entities.User, *errors.RstErro
 	return user, nil
 }
 
+// RequireSessionBoundStaff allows admins and editors.
+func RequireSessionBoundStaff(ctx *gin.Context) (*entities.User, *errors.RstError) {
+	user, err := RequireSessionBoundAuth(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !user.IsStaff() {
+		return nil, ErrForbidden
+	}
+
+	return user, nil
+}
+
 func RequireFreshAdminSession(ctx *gin.Context) (*entities.User, *entities.RefreshToken, *errors.RstError) {
 	user, session, err := RequireFreshBrowserSession(ctx)
 	if err != nil {

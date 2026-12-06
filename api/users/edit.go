@@ -50,13 +50,19 @@ func editUser(c *gin.Context) {
 		}
 	}
 
-	// check if IsAdmin, IsBanned or Balance is changed, if yes check if user is admin
-	if !current.IsAdmin && (userDTO.IsAdmin != nil || userDTO.IsBanned != nil) {
+	// roles, rank and bans are admin-only
+	changesAdminFields := userDTO.IsAdmin != nil || userDTO.IsBanned != nil || userDTO.IsEditor != nil || userDTO.SquadronRank != nil
+	if !current.IsAdmin && changesAdminFields {
 		errors.ReturnWithError(c, auth.ErrForbidden)
 		return
 	}
 
-	requiresFreshAdminSession := current.IsAdmin && (targetUserID != current.ID || userDTO.Email != "" || userDTO.IsAdmin != nil || userDTO.IsBanned != nil)
+	if userDTO.SquadronRank != nil && !entities.IsValidSquadronRank(*userDTO.SquadronRank) {
+		errors.ReturnWithError(c, auth.ErrInvalidSquadronRank)
+		return
+	}
+
+	requiresFreshAdminSession := current.IsAdmin && (targetUserID != current.ID || userDTO.Email != "" || changesAdminFields)
 	if requiresFreshAdminSession {
 		freshCurrent, _, freshErr := auth.RequireFreshAdminSession(c)
 		if freshErr != nil {
@@ -111,6 +117,16 @@ func editUser(c *gin.Context) {
 		if userDTO.IsAdmin != nil {
 			lockedUser.IsAdmin = *userDTO.IsAdmin
 			columns = append(columns, "IsAdmin")
+		}
+		if userDTO.IsEditor != nil {
+			lockedUser.IsEditor = *userDTO.IsEditor
+			columns = append(columns, "IsEditor")
+		}
+		if userDTO.SquadronRank != nil {
+			lockedUser.SquadronRank = *userDTO.SquadronRank
+			// Membership follows the rank (see User.BeforeSave); write both columns together.
+			lockedUser.IsSquadronMember = lockedUser.SquadronRank != entities.SquadronRankNone
+			columns = append(columns, "SquadronRank", "IsSquadronMember")
 		}
 		if userDTO.IsBanned != nil {
 			if *userDTO.IsBanned && !lockedUser.IsBanned {

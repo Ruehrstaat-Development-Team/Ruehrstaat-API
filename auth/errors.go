@@ -37,6 +37,7 @@ var (
 	ErrPasswordTooWeak         = errors.New(1017, *ErrPackageAuth, 400, "", "Password does not meet security requirements")
 	ErrInvalidRedirectUrl      = errors.New(1018, *ErrPackageAuth, 400, "", "Invalid redirect url")
 	ErrInvalidFido2Ceremony    = errors.New(1019, *ErrPackageAuth, 400, "", "Invalid FIDO2 ceremony")
+	ErrInvalidSquadronRank     = errors.New(1020, *ErrPackageAuth, 400, "", "Invalid squadron rank")
 
 	ErrInvalidSigningMethod = errors.New(1901, *ErrPackageAuth, 500, "", "Invalid signing method")
 

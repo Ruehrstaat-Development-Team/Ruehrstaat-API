@@ -23,6 +23,25 @@ const (
 	SquadronRankNone         SquadronRank = "none"
 )
 
+// SquadronRanks lists every valid rank, highest first; `none` means not a squadron member.
+var SquadronRanks = []SquadronRank{
+	SquadronRankRuehrer,
+	SquadronRankVizeRuehrer,
+	SquadronRankLoeffler,
+	SquadronRankBruehwuerfel,
+	SquadronRankBrei,
+	SquadronRankNone,
+}
+
+func IsValidSquadronRank(rank SquadronRank) bool {
+	for _, r := range SquadronRanks {
+		if r == rank {
+			return true
+		}
+	}
+	return false
+}
+
 type User struct {
 	gorm.Model
 	// Basic user information
@@ -32,6 +51,8 @@ type User struct {
 	CmdrName string    `gorm:"type:varchar(255);not null"`
 	Password string    `gorm:"type:varchar(255);not null"`
 	IsAdmin  bool      `gorm:"type:boolean;default:false;index"`
+	// Editors write information documents and moderate the gallery, like admins, without the other admin rights.
+	IsEditor bool `gorm:"type:boolean;not null;default:false;index"`
 
 	Locale string `gorm:"type:varchar(2);default:en"`
 
@@ -84,6 +105,16 @@ func GetCommanderSquadronRankSortingOrder() string {
 type UsersBySquadronRank struct {
 	SquadronRank SquadronRank
 	Users        []User
+}
+
+// IsStaff reports whether the user may write information documents and moderate the gallery.
+func (u *User) IsStaff() bool {
+	return u.IsAdmin || u.IsEditor
+}
+
+// CanSeeMembersContent reports whether the user may read content meant for squadron members.
+func (u *User) CanSeeMembersContent() bool {
+	return u.IsSquadronMember || u.IsStaff()
 }
 
 // Whether the user has two factor authentication enabled and verified.
