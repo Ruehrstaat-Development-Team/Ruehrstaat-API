@@ -3,6 +3,7 @@ package api
 import (
 	"ruehrstaat-backend/api/auth"
 	"ruehrstaat-backend/api/carrier"
+	"ruehrstaat-backend/api/info"
 	"ruehrstaat-backend/api/media"
 	"ruehrstaat-backend/api/moria"
 	"ruehrstaat-backend/api/public"
@@ -22,6 +23,7 @@ func RegisterRoutes(router *gin.RouterGroup) {
 	carrier.RegisterRoutes(api)
 	moria.RegisterRoutes(api)
 	media.RegisterRoutes(api)
+	info.RegisterRoutes(api)
 }
 
 func healthCheck(c *gin.Context) {

@@ -12,6 +12,7 @@ func TestMigrationRegistryInvariants(t *testing.T) {
 		migrationFido2DisplayNameUserScopedUniqueID: false,
 		migrationUserEditorRoleID:                   false,
 		migrationMediaAssetsID:                      false,
+		migrationInfoTablesID:                       false,
 	}
 	seen := make(map[string]struct{}, len(migrations))
 

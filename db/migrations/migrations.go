@@ -30,6 +30,7 @@ var migrations = []Migration{
 	migrationFido2DisplayNameUserScopedUnique,
 	migrationUserEditorRole,
 	migrationMediaAssets,
+	migrationInfoTables,
 }
 
 type runtimeSchemaRequirement struct {
