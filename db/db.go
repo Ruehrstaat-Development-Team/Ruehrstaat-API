@@ -72,6 +72,8 @@ func Initialize() error {
 			&entities.InfoDocument{},
 			&entities.InfoBlock{},
 			&entities.InfoLink{},
+			&entities.GalleryAlbum{},
+			&entities.GalleryImage{},
 		)
 		if err != nil {
 			return fmt.Errorf("auto migrate database schema: %w", err)

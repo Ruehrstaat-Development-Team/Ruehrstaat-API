@@ -1,12 +1,10 @@
 package info
 
 import (
-	goerrors "errors"
 	"net/http"
-	"path/filepath"
-	"strings"
 
 	"ruehrstaat-backend/api/dtoerr"
+	mediaapi "ruehrstaat-backend/api/media"
 	"ruehrstaat-backend/auth"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
@@ -339,7 +337,7 @@ func uploadBlockImage(c *gin.Context) {
 		return
 	}
 
-	asset, rstErr := ingestUpload(c, user, entities.MediaPurposeInfo)
+	asset, rstErr := mediaapi.IngestUpload(c, user, entities.MediaPurposeInfo)
 	if rstErr != nil {
 		errors.ReturnWithError(c, rstErr)
 		return
@@ -397,51 +395,4 @@ func uploadBlockImage(c *gin.Context) {
 		media.Remove(*replaced)
 	}
 	c.JSON(http.StatusOK, resp)
-}
-
-// ingestUpload reads the multipart `file`, checks it and stores its files. The returned asset is not
-// saved yet: create it in the transaction that uses it, and call media.Remove if that fails.
-func ingestUpload(c *gin.Context, user *entities.User, purpose entities.MediaPurpose) (*entities.MediaAsset, *errors.RstError) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, media.MaxBytes()+1<<20)
-	file, header, err := c.Request.FormFile("file")
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if goerrors.As(err, &tooLarge) {
-			return nil, media.ErrImageTooLarge
-		}
-		return nil, media.ErrMissingFile
-	}
-	defer file.Close()
-
-	ingested, rstErr := media.Ingest(c.Request.Context(), file)
-	if rstErr != nil {
-		return nil, rstErr
-	}
-	asset := &entities.MediaAsset{
-		ID:           uuid.New(),
-		Purpose:      purpose,
-		ContentType:  ingested.ContentType,
-		OriginalName: originalName(header.Filename),
-		SizeBytes:    int64(len(ingested.Original)),
-		Width:        ingested.Width,
-		Height:       ingested.Height,
-		CreatedByID:  user.ID,
-	}
-	if err := media.Save(asset.ID, ingested); err != nil {
-		c.Error(err)
-		return nil, media.ErrMediaStorage
-	}
-	return asset, nil
-}
-
-func originalName(name string) string {
-	name = strings.TrimSpace(filepath.Base(strings.ReplaceAll(name, `\`, "/")))
-	if name == "." || name == "/" {
-		return ""
-	}
-	runes := []rune(name)
-	if len(runes) > 255 {
-		runes = runes[:255]
-	}
-	return string(runes)
 }

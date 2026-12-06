@@ -31,6 +31,7 @@ var migrations = []Migration{
 	migrationUserEditorRole,
 	migrationMediaAssets,
 	migrationInfoTables,
+	migrationGalleryTables,
 }
 
 type runtimeSchemaRequirement struct {
