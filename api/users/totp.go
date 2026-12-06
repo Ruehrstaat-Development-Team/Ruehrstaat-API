@@ -313,7 +313,7 @@ func removeTotp(c *gin.Context) {
 		lockedUser.OtpActive = false
 		lockedUser.OtpVerified = false
 		lockedUser.OtpSecret = nil
-		lockedUser.OtpBackupCodes = nil
+		lockedUser.OtpBackupCodes = pq.StringArray{} // the column is NOT NULL
 		return user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, "OtpActive", "OtpVerified", "OtpSecret", "OtpBackupCodes")
 	}); err != nil {
 		if err == gorm.ErrRecordNotFound {
