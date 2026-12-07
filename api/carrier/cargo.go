@@ -8,6 +8,7 @@ import (
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
+	"ruehrstaat-backend/serialize"
 	"ruehrstaat-backend/services/carrier"
 	"ruehrstaat-backend/services/colonisation"
 	"ruehrstaat-backend/services/commodity"
@@ -171,6 +172,8 @@ type cargoCountDto struct {
 	Items []cargoCountItemDto `json:"items" binding:"max=500,dive"`
 	// The items are the whole hold: everything not listed is 0 t.
 	WholeHold bool `json:"wholeHold"`
+	// Whether the tritium in the hold is reserve fuel; unchanged when left out.
+	TritiumReserve *bool `json:"tritiumReserve"`
 }
 
 type cargoItemResponse struct {
@@ -192,6 +195,8 @@ type cargoResponse struct {
 	CargoSpace *int       `json:"cargoSpace,omitempty"`
 	CargoSince *time.Time `json:"cargoSince,omitempty"`
 	CanCount   bool       `json:"canCount"`
+	// The owner keeps the tritium in the hold as reserve fuel.
+	TritiumReserve bool `json:"tritiumReserve"`
 }
 
 func cargoView(tx *gorm.DB, cr *entities.Carrier, user *entities.User) (*cargoResponse, error) {
@@ -199,7 +204,7 @@ func cargoView(tx *gorm.DB, cr *entities.Carrier, user *entities.User) (*cargoRe
 	if err := tx.Where("carrier_id = ?", cr.ID).Order("commodity").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	out := &cargoResponse{CountedAt: cr.CargoCountedAt, Items: make([]cargoItemResponse, 0, len(rows)), CanCount: colonisation.CanManageCarrier(user, cr)}
+	out := &cargoResponse{CountedAt: cr.CargoCountedAt, Items: make([]cargoItemResponse, 0, len(rows)), CanCount: colonisation.CanManageCarrier(user, cr), TritiumReserve: cr.TritiumReserve}
 	for _, row := range rows {
 		item := cargoItemResponse{Commodity: row.Commodity, Name: row.Commodity, Count: row.Count, CountedAt: row.CountedAt, ChangedAt: row.ChangedAt}
 		if known, ok := commodity.Lookup(row.Commodity); ok {
@@ -287,11 +292,16 @@ func countCarrierCargo(c *gin.Context) {
 				return nil, err
 			}
 		}
-		if !dto.WholeHold {
-			return nil, nil
+		columns := []string{}
+		if dto.TritiumReserve != nil && *dto.TritiumReserve != cr.TritiumReserve {
+			cr.TritiumReserve = *dto.TritiumReserve
+			columns = append(columns, "TritiumReserve")
 		}
-		cr.CargoCountedAt = &now
-		return []string{"CargoCountedAt"}, nil
+		if dto.WholeHold {
+			cr.CargoCountedAt = &now
+			columns = append(columns, "CargoCountedAt")
+		}
+		return columns, nil
 	})
 	if !ok {
 		return
@@ -309,4 +319,47 @@ func countCarrierCargo(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, view)
+}
+
+// tritiumSymbol is tritium in the cargo ledger.
+const tritiumSymbol = "tritium"
+
+// loadFuelReserve sets FuelReserve on the carriers whose owner keeps the tritium in the hold
+// as reserve fuel: what the ledger has, 0 t without a row.
+func loadFuelReserve(tx *gorm.DB, carriers ...*entities.Carrier) error {
+	ids := []uuid.UUID{}
+	for _, cr := range carriers {
+		if cr.TritiumReserve {
+			ids = append(ids, cr.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var rows []entities.CarrierCargo
+	if err := tx.Where("carrier_id IN ? AND commodity = ?", ids, tritiumSymbol).Find(&rows).Error; err != nil {
+		return err
+	}
+	held := map[uuid.UUID]int64{}
+	for _, row := range rows {
+		held[row.CarrierID] = row.Count
+	}
+	for _, cr := range carriers {
+		if cr.TritiumReserve {
+			reserve := held[cr.ID]
+			cr.FuelReserve = &reserve
+		}
+	}
+	return nil
+}
+
+// withFuelReserve loads the reserve for full carriers. Without it they still show the depot,
+// so a failed lookup is only logged.
+func withFuelReserve(c *gin.Context, s *serialize.CarrierSerializer, carriers ...*entities.Carrier) {
+	if !s.Full {
+		return
+	}
+	if err := loadFuelReserve(db.DB, carriers...); err != nil {
+		c.Error(err)
+	}
 }

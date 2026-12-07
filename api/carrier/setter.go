@@ -88,7 +88,9 @@ func createCarrier(c *gin.Context) {
 		return
 	}
 
-	serialize.JSON[entities.Carrier](c, (&serialize.CarrierSerializer{}).ParseFlags(c), cr)
+	s := (&serialize.CarrierSerializer{}).ParseFlags(c)
+	withFuelReserve(c, s, &cr)
+	serialize.JSON[entities.Carrier](c, s, cr)
 }
 
 func updateCarrierOverride(c *gin.Context) {
@@ -196,7 +198,9 @@ func updateCarrierOverride(c *gin.Context) {
 		return
 	}
 
-	serialize.JSON[entities.Carrier](c, (&serialize.CarrierSerializer{}).ParseFlags(c), cr)
+	s := (&serialize.CarrierSerializer{}).ParseFlags(c)
+	withFuelReserve(c, s, &cr)
+	serialize.JSON[entities.Carrier](c, s, cr)
 }
 
 // PATCH /api/carrier/:id
@@ -339,5 +343,7 @@ func updateCarrier(c *gin.Context) {
 		return
 	}
 
-	serialize.JSON[entities.Carrier](c, (&serialize.CarrierSerializer{}).ParseFlags(c), cr)
+	s := (&serialize.CarrierSerializer{}).ParseFlags(c)
+	withFuelReserve(c, s, &cr)
+	serialize.JSON[entities.Carrier](c, s, cr)
 }

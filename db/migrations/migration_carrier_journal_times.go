@@ -39,6 +39,17 @@ var migrationCarrierTelemetryTimes = Migration{
 	},
 }
 
+const migrationCarrierTritiumReserveID = "20261208_005_carrier_tritium_reserve"
+
+var migrationCarrierTritiumReserve = Migration{
+	ID:       migrationCarrierTritiumReserveID,
+	Desc:     "Add whether the owner keeps the tritium in a carrier's hold as reserve fuel",
+	Requires: []string{"carriers"},
+	Up: func(db *gorm.DB) error {
+		return addCarrierColumns(db, "TritiumReserve")
+	},
+}
+
 const migrationCarrierSpaceUsageID = "20261208_004_carrier_space_usage"
 
 var migrationCarrierSpaceUsage = Migration{

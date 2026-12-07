@@ -1,6 +1,7 @@
 package carrier
 
 import (
+	"net/http"
 	"testing"
 
 	"ruehrstaat-backend/db/entities"
@@ -100,5 +101,47 @@ func TestConnectorRejectsImpossibleFuel(t *testing.T) {
 	}
 	if code := ct.status("finance", `{"marketId":"3706017536","timestamp":"2026-12-07T22:00:00Z"}`); code != 400 {
 		t.Fatalf("PUT finance without a balance = %d", code)
+	}
+}
+
+// The owner keeps the tritium in the hold as reserve fuel: the full carrier carries what the
+// ledger holds, and trades keep it current.
+func TestTritiumInTheHoldAsReserveFuel(t *testing.T) {
+	ct := newConnectorTest(t)
+	ct.exec("UPDATE users SET is_admin = true")
+	reserve := func() (any, bool) {
+		t.Helper()
+		body := ct.request(http.MethodGet, "/v1/carrier/"+ct.id.String()+"?full=true", "")
+		value, ok := body["fuelReserve"]
+		return value, ok
+	}
+
+	count := ct.request(http.MethodPut, "/v1/carrier/"+ct.id.String()+"/cargo", `{"items":[{"commodity":"Tritium","count":8192},{"commodity":"steel","count":1144}],"wholeHold":true,"tritiumReserve":true}`)
+	if count["tritiumReserve"] != true {
+		t.Fatalf("count answer: %v", count)
+	}
+	if value, ok := reserve(); !ok || value != float64(8192) {
+		t.Fatalf("counted: fuelReserve %v (%v)", value, ok)
+	}
+
+	// Recounting some commodities leaves the setting alone.
+	ct.request(http.MethodPut, "/v1/carrier/"+ct.id.String()+"/cargo", `{"items":[{"commodity":"tritium","count":7900}],"wholeHold":false}`)
+	if value, _ := reserve(); value != float64(7900) {
+		t.Fatalf("recounted: fuelReserve %v", value)
+	}
+
+	// Without the setting the depot stands alone.
+	ct.request(http.MethodPut, "/v1/carrier/"+ct.id.String()+"/cargo", `{"items":[],"wholeHold":false,"tritiumReserve":false}`)
+	if value, ok := reserve(); ok {
+		t.Fatalf("off: fuelReserve %v", value)
+	}
+	if ct.load().TritiumReserve {
+		t.Fatal("off: still stored as reserve")
+	}
+
+	// On with an empty hold: 0 t, so the page still shows the reserve is kept.
+	ct.request(http.MethodPut, "/v1/carrier/"+ct.id.String()+"/cargo", `{"items":[],"wholeHold":true,"tritiumReserve":true}`)
+	if value, ok := reserve(); !ok || value != float64(0) {
+		t.Fatalf("empty: fuelReserve %v (%v)", value, ok)
 	}
 }

@@ -58,6 +58,10 @@ func (s *CarrierSerializer) Serialize(carrier entities.Carrier) interface{} {
 
 	if s.Full {
 		obj.Add("fuelLevel", carrier.FuelLevel)
+		// The tritium in the hold, when the owner keeps it as reserve fuel.
+		if carrier.FuelReserve != nil {
+			obj.Add("fuelReserve", *carrier.FuelReserve)
+		}
 		obj.Add("cargoSpace", carrier.CargoSpace)
 		obj.Add("cargoUsed", carrier.CargoUsed)
 		obj.Add("balance", carrier.Balance)

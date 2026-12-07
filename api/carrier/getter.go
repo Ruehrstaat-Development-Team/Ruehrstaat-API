@@ -65,7 +65,9 @@ func getAllCarriers(c *gin.Context) {
 		}
 	}
 
-	serialize.JSONArray[entities.Carrier](c, (&serialize.CarrierSerializer{}).ParseFlags(c), carriers)
+	s := (&serialize.CarrierSerializer{}).ParseFlags(c)
+	withFuelReserve(c, s, pointers(carriers)...)
+	serialize.JSONArray[entities.Carrier](c, s, carriers)
 }
 
 func getCarrier(c *gin.Context) {
@@ -99,7 +101,9 @@ func getCarrier(c *gin.Context) {
 		}
 	}
 
-	serialize.JSON[entities.Carrier](c, (&serialize.CarrierSerializer{Market: true}).ParseFlags(c), cr)
+	s := (&serialize.CarrierSerializer{Market: true}).ParseFlags(c)
+	withFuelReserve(c, s, &cr)
+	serialize.JSON[entities.Carrier](c, s, cr)
 }
 
 func getAllServices(c *gin.Context) {
@@ -194,4 +198,13 @@ func checkIfEditedSince(c *gin.Context) {
 	}
 
 	c.JSON(304, gin.H{"edited": false})
+}
+
+// pointers lets helpers change the carriers of a list in place.
+func pointers(carriers []entities.Carrier) []*entities.Carrier {
+	out := make([]*entities.Carrier, len(carriers))
+	for i := range carriers {
+		out[i] = &carriers[i]
+	}
+	return out
 }

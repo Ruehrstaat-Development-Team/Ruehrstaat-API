@@ -24,6 +24,8 @@ type connectorTest struct {
 	router *gin.Engine
 	bearer string
 	id     uuid.UUID
+	// The same user signed in on the website.
+	web, refresh string
 }
 
 func newConnectorTest(t *testing.T) *connectorTest {
@@ -36,7 +38,7 @@ func newConnectorTest(t *testing.T) *connectorTest {
 		market_orders TEXT, market_since DATETIME, market_updated DATETIME, cargo_since DATETIME,
 		services_space INTEGER, ship_packs_space INTEGER, module_packs_space INTEGER, cargo_reserved INTEGER, cargo_counted_at DATETIME,
 		docking_access TEXT NOT NULL DEFAULT 'all', allow_notorious BOOLEAN NOT NULL DEFAULT false,
-		fuel_level INTEGER NOT NULL DEFAULT 0, fuel_since DATETIME, finance_since DATETIME, cargo_space INTEGER NOT NULL DEFAULT 0, cargo_used INTEGER NOT NULL DEFAULT 0,
+		fuel_level INTEGER NOT NULL DEFAULT 0, fuel_since DATETIME, tritium_reserve BOOLEAN NOT NULL DEFAULT false, finance_since DATETIME, cargo_space INTEGER NOT NULL DEFAULT 0, cargo_used INTEGER NOT NULL DEFAULT 0,
 		balance INTEGER NOT NULL DEFAULT 0, reserve_balance INTEGER NOT NULL DEFAULT 0, available_balance INTEGER NOT NULL DEFAULT 0,
 		owner_id TEXT, category TEXT NOT NULL DEFAULT 'other')`).Error; err != nil {
 		t.Fatal(err)
@@ -60,9 +62,16 @@ func newConnectorTest(t *testing.T) *connectorTest {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/auth/login", nil)
+	ctx.Request.Header.Set("User-Agent", "Mozilla/5.0")
+	ctx.Request.Header.Set("Origin", "https://app.example")
+	web, err := auth.CreateTokenPairForUser(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
 	router := gin.New()
 	RegisterRoutes(router.Group("/v1"))
-	return &connectorTest{t: t, router: router, bearer: pair.IdenityToken, id: id}
+	return &connectorTest{t: t, router: router, bearer: pair.IdenityToken, id: id, web: web.IdenityToken, refresh: web.RefreshToken}
 }
 
 func (ct *connectorTest) put(path, body string) map[string]any {
@@ -90,6 +99,25 @@ func (ct *connectorTest) status(path, body string) int {
 	req.Header.Set("Authorization", "Bearer "+ct.bearer)
 	ct.router.ServeHTTP(w, req)
 	return w.Code
+}
+
+// request sends an API call from the website, signed in as the same user, and wants 200.
+func (ct *connectorTest) request(method, path, body string) map[string]any {
+	ct.t.Helper()
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(method, "https://api.example"+path, strings.NewReader(body))
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	req.Header.Set("Origin", "https://app.example")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+ct.web)
+	req.AddCookie(&http.Cookie{Name: "refresh_token", Value: ct.refresh})
+	ct.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		ct.t.Fatalf("%s %s = %d %s", method, path, w.Code, w.Body.String())
+	}
+	var result map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &result)
+	return result
 }
 
 func (ct *connectorTest) exec(sql string) {

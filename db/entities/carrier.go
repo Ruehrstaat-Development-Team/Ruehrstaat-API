@@ -43,6 +43,12 @@ type Carrier struct {
 	FuelLevel int `gorm:"type:integer;not null;default:0"`
 	// Journal time FuelLevel is known from (the owner's CarrierStats or a tritium donation).
 	FuelSince *time.Time
+	// The owner keeps the tritium in the hold (CarrierCargo) as reserve fuel. Full carriers then
+	// carry it as FuelReserve, beside the depot.
+	TritiumReserve bool `gorm:"type:boolean;not null;default:false"`
+	// The tritium in the hold while TritiumReserve is on, loaded for full carriers only. Not a
+	// column.
+	FuelReserve *int64 `gorm:"-"`
 
 	// Cargo Space, number between 0 and 25000 inclusive
 	CargoSpace int `gorm:"type:integer;not null;default:0"`
