@@ -23,7 +23,7 @@ func publicGetCarrier(c *gin.Context) {
 		return
 	}
 
-	serialize.JSON[entities.Carrier](c, &serialize.CarrierSerializer{Limited: true, Full: false}, cr)
+	serialize.JSON[entities.Carrier](c, &serialize.CarrierSerializer{Limited: true, Full: false, Market: true}, cr)
 }
 
 func publicGetAllCarriers(c *gin.Context) {

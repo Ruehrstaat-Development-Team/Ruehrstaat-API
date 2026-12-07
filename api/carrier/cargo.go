@@ -1,0 +1,349 @@
+package carrier
+
+import (
+	"net/http"
+	"time"
+
+	"ruehrstaat-backend/api/dtoerr"
+	"ruehrstaat-backend/db"
+	"ruehrstaat-backend/db/entities"
+	"ruehrstaat-backend/errors"
+	"ruehrstaat-backend/services/carrier"
+	"ruehrstaat-backend/services/colonisation"
+	"ruehrstaat-backend/services/commodity"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+// The cargo ledger: what is in a carrier's hold. The journal shows only what a carrier lists
+// for sale, so the owner counts the hold once; after that every purchase, sale and transfer
+// at the carrier that a commander's app reports moves the count. A commodity is tracked once
+// it is counted (or once the whole hold is), and changes from before the count are in it.
+
+const outcomeUntracked = "untracked"
+
+var cargoStatsColumns = []string{"CargoSpace", "CargoUsed", "CargoSince"}
+
+// cargoBase is when a commodity's count was last set: its own count or the whole hold's.
+func cargoBase(cr *entities.Carrier, row *entities.CarrierCargo) *time.Time {
+	base := cr.CargoCountedAt
+	if row != nil && row.CountedAt != nil && (base == nil || row.CountedAt.After(*base)) {
+		base = row.CountedAt
+	}
+	return base
+}
+
+func findCargo(tx *gorm.DB, carrierID uuid.UUID, symbol string) (*entities.CarrierCargo, error) {
+	row := &entities.CarrierCargo{}
+	err := tx.Where("carrier_id = ? AND commodity = ?", carrierID, symbol).First(row).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	return row, err
+}
+
+// moveCargo adds delta tonnes of a commodity to the hold (negative: taken out) at journal
+// time at. The carrier must be locked.
+func moveCargo(tx *gorm.DB, cr *entities.Carrier, at time.Time, name string, delta int64) (string, error) {
+	symbol := commodity.Symbol(name)
+	row, err := findCargo(tx, cr.ID, symbol)
+	if err != nil {
+		return "", err
+	}
+	base := cargoBase(cr, row)
+	if base == nil {
+		return outcomeUntracked, nil
+	}
+	if !at.After(*base) {
+		return outcomeOutdated, nil
+	}
+	if row == nil {
+		row = &entities.CarrierCargo{CarrierID: cr.ID, Commodity: symbol, Count: max(0, delta), ChangedAt: at}
+		return outcomeChanged, tx.Create(row).Error
+	}
+	count := max(0, row.Count+delta)
+	if count == row.Count {
+		return outcomeUnchanged, nil
+	}
+	row.Count = count
+	if at.After(row.ChangedAt) {
+		row.ChangedAt = at
+	}
+	return outcomeChanged, tx.Model(row).Select("Count", "ChangedAt", "UpdatedAt").Updates(row).Error
+}
+
+// floorCargo raises counts to what the market lists for sale at journal time at: a carrier
+// can't sell more than it holds. Markets seen before a commodity's latest change are skipped.
+func floorCargo(tx *gorm.DB, cr *entities.Carrier, at time.Time, orders entities.CarrierMarketOrders) (string, error) {
+	outcome := outcomeUnchanged
+	for _, order := range orders {
+		if order.Stock <= 0 {
+			continue
+		}
+		symbol := commodity.Symbol(order.Commodity)
+		row, err := findCargo(tx, cr.ID, symbol)
+		if err != nil {
+			return "", err
+		}
+		base := cargoBase(cr, row)
+		if base == nil || !at.After(*base) || (row != nil && !at.After(row.ChangedAt)) {
+			continue
+		}
+		if row == nil {
+			row = &entities.CarrierCargo{CarrierID: cr.ID, Commodity: symbol, Count: order.Stock, ChangedAt: at}
+			if err := tx.Create(row).Error; err != nil {
+				return "", err
+			}
+			outcome = outcomeChanged
+			continue
+		}
+		if row.Count >= order.Stock {
+			continue
+		}
+		row.Count, row.ChangedAt = order.Stock, at
+		if err := tx.Model(row).Select("Count", "ChangedAt", "UpdatedAt").Updates(row).Error; err != nil {
+			return "", err
+		}
+		outcome = outcomeChanged
+	}
+	return outcome, nil
+}
+
+type cargoTransferItemDto struct {
+	Commodity string `json:"commodity" binding:"required,max=64"`
+	Count     int64  `json:"count" binding:"required,min=1"`
+	Direction string `json:"direction" binding:"required,oneof=tocarrier toship"`
+}
+
+type cargoTransferDto struct {
+	// The carrier the commander is docked at; CargoTransfer doesn't name it.
+	MarketID  string                 `json:"marketId" binding:"required"`
+	Timestamp *time.Time             `json:"timestamp" binding:"required"`
+	Transfers []cargoTransferItemDto `json:"transfers" binding:"required,min=1,max=100,dive"`
+}
+
+// PUT /carrier/connector/transfer: a commander moved cargo between their ship and the carrier
+// they are docked at.
+func carrierCargoTransfer(c *gin.Context) {
+	dto := cargoTransferDto{}
+	if err := c.ShouldBindJSON(&dto); err != nil {
+		errors.ReturnWithError(c, dtoerr.InvalidDTO)
+		return
+	}
+	cr, ok := connectorCarrier(c, dto.MarketID)
+	if !ok {
+		return
+	}
+	at := journalTime(dto.Timestamp, time.Now(), maxClockSkew)
+	outcome := outcomeUnchanged
+	ok = writeCarrierTx(c, cr.ID, func(tx *gorm.DB, cr *entities.Carrier) ([]string, error) {
+		for _, t := range dto.Transfers {
+			delta := t.Count
+			if t.Direction == "toship" {
+				delta = -delta
+			}
+			result, err := moveCargo(tx, cr, at, t.Commodity, delta)
+			if err != nil {
+				return nil, err
+			}
+			if result == outcomeChanged || outcome == outcomeUnchanged {
+				outcome = result
+			}
+		}
+		return nil, nil
+	})
+	if ok {
+		if outcome == outcomeChanged {
+			colonisation.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "cargo": outcome})
+	}
+}
+
+type carrierStatsDto struct {
+	MarketID  string     `json:"marketId" binding:"required"`
+	Timestamp *time.Time `json:"timestamp" binding:"required"`
+	// CarrierStats SpaceUsage: everything stored, and the hold's size.
+	Cargo    int64 `json:"cargo" binding:"min=0,max=100000"`
+	Capacity int64 `json:"capacity" binding:"min=0,max=100000"`
+}
+
+// PUT /carrier/connector/stats: the owner opened carrier management (CarrierStats).
+func carrierStats(c *gin.Context) {
+	dto := carrierStatsDto{}
+	if err := c.ShouldBindJSON(&dto); err != nil {
+		errors.ReturnWithError(c, dtoerr.InvalidDTO)
+		return
+	}
+	cr, ok := connectorCarrier(c, dto.MarketID)
+	if !ok {
+		return
+	}
+	at := journalTime(dto.Timestamp, time.Now(), maxClockSkew)
+	outcome := outcomeChanged
+	ok = writeCarrier(c, cr.ID, func(cr *entities.Carrier) []string {
+		if isOutdated(at, cr.CargoSince) {
+			outcome = outcomeOutdated
+			return nil
+		}
+		if int64(cr.CargoUsed) == dto.Cargo && int64(cr.CargoSpace) == dto.Capacity {
+			outcome = outcomeUnchanged
+		}
+		cr.CargoUsed, cr.CargoSpace, cr.CargoSince = int(dto.Cargo), int(dto.Capacity), &at
+		return cargoStatsColumns
+	})
+	if ok {
+		c.JSON(http.StatusOK, gin.H{"success": true, "stats": outcome})
+	}
+}
+
+type cargoCountItemDto struct {
+	Commodity string `json:"commodity" binding:"required,max=64"`
+	Count     int64  `json:"count" binding:"min=0,max=100000"`
+}
+
+type cargoCountDto struct {
+	Items []cargoCountItemDto `json:"items" binding:"max=500,dive"`
+	// The items are the whole hold: everything not listed is 0 t.
+	WholeHold bool `json:"wholeHold"`
+}
+
+type cargoItemResponse struct {
+	Commodity string     `json:"commodity"`
+	Name      string     `json:"name"`
+	Category  string     `json:"category"`
+	Count     int64      `json:"count"`
+	CountedAt *time.Time `json:"countedAt"`
+	ChangedAt time.Time  `json:"changedAt"`
+}
+
+type cargoResponse struct {
+	// When the owner last counted the whole hold; commodities not listed are 0 t since.
+	CountedAt *time.Time          `json:"countedAt"`
+	Items     []cargoItemResponse `json:"items"`
+	// From the owner's CarrierStats, for owners and admins only: everything stored, whether
+	// tracked or not.
+	CargoUsed  *int       `json:"cargoUsed,omitempty"`
+	CargoSpace *int       `json:"cargoSpace,omitempty"`
+	CargoSince *time.Time `json:"cargoSince,omitempty"`
+	CanCount   bool       `json:"canCount"`
+}
+
+func cargoView(tx *gorm.DB, cr *entities.Carrier, user *entities.User) (*cargoResponse, error) {
+	var rows []entities.CarrierCargo
+	if err := tx.Where("carrier_id = ?", cr.ID).Order("commodity").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := &cargoResponse{CountedAt: cr.CargoCountedAt, Items: make([]cargoItemResponse, 0, len(rows)), CanCount: colonisation.CanManageCarrier(user, cr)}
+	for _, row := range rows {
+		item := cargoItemResponse{Commodity: row.Commodity, Name: row.Commodity, Count: row.Count, CountedAt: row.CountedAt, ChangedAt: row.ChangedAt}
+		if known, ok := commodity.Lookup(row.Commodity); ok {
+			item.Name, item.Category = known.Name, known.Category
+		}
+		out.Items = append(out.Items, item)
+	}
+	if out.CanCount && cr.CargoSince != nil {
+		out.CargoUsed, out.CargoSpace, out.CargoSince = &cr.CargoUsed, &cr.CargoSpace, cr.CargoSince
+	}
+	return out, nil
+}
+
+func cargoCarrier(c *gin.Context) (*entities.Carrier, *entities.User, bool) {
+	user := c.MustGet("user").(*entities.User)
+	if !colonisation.CanTakePart(user) {
+		errors.ReturnWithError(c, carrier.ErrForbidden)
+		return nil, nil, false
+	}
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		errors.ReturnWithError(c, carrier.ErrCarrierNotFound)
+		return nil, nil, false
+	}
+	cr := &entities.Carrier{}
+	if err := db.DB.Where("id = ?", id).First(cr).Error; err != nil {
+		errors.ReturnWithError(c, carrier.ErrCarrierNotFound)
+		return nil, nil, false
+	}
+	return cr, user, true
+}
+
+// GET /carrier/:id/cargo: the ledger, for squadron members.
+func getCarrierCargo(c *gin.Context) {
+	cr, user, ok := cargoCarrier(c)
+	if !ok {
+		return
+	}
+	view, err := cargoView(db.DB, cr, user)
+	if err != nil {
+		c.Error(err)
+		errors.ReturnWithError(c, carrier.ErrInternalServerError)
+		return
+	}
+	c.JSON(http.StatusOK, view)
+}
+
+// PUT /carrier/:id/cargo: the owner (or an admin) counts the hold, all of it or some
+// commodities. Counts replace what the ledger had.
+func countCarrierCargo(c *gin.Context) {
+	cr, user, ok := cargoCarrier(c)
+	if !ok {
+		return
+	}
+	if !colonisation.CanManageCarrier(user, cr) {
+		errors.ReturnWithError(c, carrier.ErrForbidden)
+		return
+	}
+	dto := cargoCountDto{}
+	if err := c.ShouldBindJSON(&dto); err != nil {
+		c.Error(err)
+		errors.ReturnWithError(c, dtoerr.InvalidDTO)
+		return
+	}
+	counts := map[string]int64{}
+	for _, item := range dto.Items {
+		known, ok := commodity.Lookup(item.Commodity)
+		if !ok {
+			errors.ReturnWithError(c, dtoerr.InvalidDTO)
+			return
+		}
+		counts[known.Symbol] = item.Count
+	}
+
+	now := time.Now().UTC()
+	ok = writeCarrierTx(c, cr.ID, func(tx *gorm.DB, cr *entities.Carrier) ([]string, error) {
+		if dto.WholeHold {
+			if err := tx.Where("carrier_id = ?", cr.ID).Delete(&entities.CarrierCargo{}).Error; err != nil {
+				return nil, err
+			}
+		}
+		for symbol, count := range counts {
+			row := entities.CarrierCargo{CarrierID: cr.ID, Commodity: symbol, Count: count, CountedAt: &now, ChangedAt: now}
+			if err := tx.Save(&row).Error; err != nil {
+				return nil, err
+			}
+		}
+		if !dto.WholeHold {
+			return nil, nil
+		}
+		cr.CargoCountedAt = &now
+		return []string{"CargoCountedAt"}, nil
+	})
+	if !ok {
+		return
+	}
+	colonisation.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
+	if err := db.DB.Where("id = ?", cr.ID).First(cr).Error; err != nil {
+		c.Error(err)
+		errors.ReturnWithError(c, carrier.ErrInternalServerError)
+		return
+	}
+	view, err := cargoView(db.DB, cr, user)
+	if err != nil {
+		c.Error(err)
+		errors.ReturnWithError(c, carrier.ErrInternalServerError)
+		return
+	}
+	c.JSON(http.StatusOK, view)
+}

@@ -74,6 +74,14 @@ func Initialize() error {
 			&entities.InfoLink{},
 			&entities.GalleryAlbum{},
 			&entities.GalleryImage{},
+			&entities.Commodity{},
+			&entities.ConstructionSite{},
+			&entities.ColonisationProject{},
+			&entities.ColonisationProjectResource{},
+			&entities.ColonisationParticipant{},
+			&entities.ColonisationProjectCarrier{},
+			&entities.CarrierCargo{},
+			&entities.CommanderCargo{},
 		)
 		if err != nil {
 			return fmt.Errorf("auto migrate database schema: %w", err)

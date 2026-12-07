@@ -16,6 +16,8 @@ import (
 	"ruehrstaat-backend/constants"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/logging"
+	"ruehrstaat-backend/services/colonisation"
+	"ruehrstaat-backend/services/commodity"
 	"ruehrstaat-backend/services/media"
 	"ruehrstaat-backend/services/moria"
 	"runtime"
@@ -128,6 +130,17 @@ func setup() (*http.Server, error) {
 		return nil, err
 	}
 
+	// Live colonisation updates reach every API instance through Redis.
+	colonisation.StartBridge(context.Background())
+
+	log.Println("Startup phase: commodities")
+	if err := commodity.Sync(context.Background(), db.DB); err != nil {
+		// Lookups still work from the built-in list; only learned commodities are missing.
+		log.Printf("Warning: Failed to write the commodity list: %v", err)
+	} else {
+		log.Println("Startup phase complete: commodities")
+	}
+
 	log.Println("Startup phase: media")
 	if err := media.Init(os.Getenv("UPLOAD_DIR"), os.Getenv("UPLOAD_MAX_BYTES"), os.Getenv("JWT_IDENTITY_SECRET")); err != nil {
 		return nil, fmt.Errorf("startup phase media: %w", err)
@@ -167,7 +180,9 @@ func setup() (*http.Server, error) {
 
 	log.Println("Startup phase complete: http server")
 	log.Println("Listening on :8000")
-	return &http.Server{Addr: ":8000", Handler: r}, nil
+	server := &http.Server{Addr: ":8000", Handler: r}
+	server.RegisterOnShutdown(colonisation.Close)
+	return server, nil
 }
 
 func runStartupPhase(name string, fn func() error) error {
@@ -265,6 +280,11 @@ func (w *responseBodyWriter) Write(b []byte) (int, error) {
 
 func errorLogger() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// Streams stay open for minutes; copying their body would only grow.
+		if strings.HasSuffix(c.FullPath(), "/live") {
+			c.Next()
+			return
+		}
 		// Replace the existing ResponseWriter with our own
 		blw := &responseBodyWriter{body: &bytes.Buffer{}, ResponseWriter: c.Writer}
 		c.Writer = blw

@@ -25,6 +25,8 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	carrierApi.PUT("/:id", updateCarrierOverride)
 	carrierApi.PATCH("/:id", updateCarrier)
 	carrierApi.HEAD("/:id", checkIfEditedSince)
+	carrierApi.GET("/:id/cargo", getCarrierCargo)
+	carrierApi.PUT("/:id/cargo", countCarrierCargo)
 
 	carrierApi.GET("/service", getAllServices)
 	carrierApi.GET("/service/:name", getCarrierService)
@@ -36,6 +38,11 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	connectorApi.PUT("/jump", carrierJump)
 	connectorApi.PUT("/access", updateCarrierDockingAccess)
 	connectorApi.PUT("/service", updateCarrierService)
+	connectorApi.PUT("/seen", carrierSeen)
+	connectorApi.PUT("/market", carrierMarket)
+	connectorApi.PUT("/trade", carrierTrade)
+	connectorApi.PUT("/transfer", carrierCargoTransfer)
+	connectorApi.PUT("/stats", carrierStats)
 
 }
 

@@ -2,6 +2,7 @@ package serialize
 
 import (
 	"ruehrstaat-backend/db/entities"
+	"ruehrstaat-backend/services/commodity"
 
 	"github.com/gin-gonic/gin"
 )
@@ -10,6 +11,8 @@ type CarrierSerializer struct {
 	// Whether to include the full user object (true) or just specific fields
 	Full    bool `json:"full"`
 	Limited bool `json:"limited"`
+	// Whether to include the commodity market (single carriers only: it is long).
+	Market bool `json:"market"`
 }
 
 func (s *CarrierSerializer) Serialize(carrier entities.Carrier) interface{} {
@@ -32,6 +35,25 @@ func (s *CarrierSerializer) Serialize(carrier entities.Carrier) interface{} {
 				obj.Add("ownerDiscordId", carrier.Owner.DiscordId)
 			}
 		}
+	}
+
+	if s.Market && carrier.MarketSince != nil {
+		orders := make(entities.CarrierMarketOrders, 0, len(carrier.MarketOrders))
+		for _, order := range carrier.MarketOrders {
+			// The stored name is in the language of whoever opened the market last; the list
+			// gives the same English name every time.
+			if known, ok := commodity.Lookup(order.Commodity); ok {
+				order.Name, order.Category = known.Name, known.Category
+			}
+			orders = append(orders, order)
+		}
+		obj.Add("market", &JsonObj{
+			// Journal times: when a commander last opened the market, and of the latest trade
+			// counted since then.
+			"seenAt":    carrier.MarketSince,
+			"updatedAt": carrier.MarketUpdated,
+			"orders":    orders,
+		})
 	}
 
 	if s.Full {

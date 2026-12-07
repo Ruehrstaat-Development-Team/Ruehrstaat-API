@@ -15,6 +15,10 @@ func TestMigrationRegistryInvariants(t *testing.T) {
 		migrationInfoTablesID:                       false,
 		migrationGalleryTablesID:                    false,
 		migrationUserSquadronMembershipFixID:        false,
+		migrationCarrierJournalTimesID:              false,
+		migrationCarrierMarketID:                    false,
+		migrationCommoditiesID:                      false,
+		migrationColonisationID:                     false,
 	}
 	seen := make(map[string]struct{}, len(migrations))
 

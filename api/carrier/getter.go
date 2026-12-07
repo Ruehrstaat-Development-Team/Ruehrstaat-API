@@ -99,7 +99,7 @@ func getCarrier(c *gin.Context) {
 		}
 	}
 
-	serialize.JSON[entities.Carrier](c, (&serialize.CarrierSerializer{}).ParseFlags(c), cr)
+	serialize.JSON[entities.Carrier](c, (&serialize.CarrierSerializer{Market: true}).ParseFlags(c), cr)
 }
 
 func getAllServices(c *gin.Context) {

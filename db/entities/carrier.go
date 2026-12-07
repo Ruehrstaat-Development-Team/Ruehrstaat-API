@@ -2,6 +2,7 @@ package entities
 
 import (
 	"ruehrstaat-backend/errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -18,10 +19,22 @@ type Carrier struct {
 	CurrentLocation string    `gorm:"type:varchar(255);not null"`
 	// location history of the carrier as list of strings
 	LocationHistory pq.StringArray `gorm:"type:varchar(255)[];not null;default:'{}'"`
+	// Journal time (UTC) from which CurrentLocation holds: a scheduled jump's departure, or
+	// when the carrier was last seen there. Journal updates older than this don't move it.
+	LocationSince *time.Time
 
 	// Carrier Services
 	Services     []CarrierService `gorm:"-"`
 	ServiceNames pq.StringArray   `gorm:"type:varchar(255)[];not null;default:'{}'"`
+	// Journal time (UTC) the services are known from; older journal updates don't change them.
+	ServicesSince *time.Time
+
+	// The commodity market as a commander last opened it (Market.json), adjusted by the trades
+	// commanders made there since. MarketSince is the journal time it was opened: trades from
+	// before then are already in it. MarketUpdated is the journal time of the latest change.
+	MarketOrders  CarrierMarketOrders `gorm:"type:jsonb"`
+	MarketSince   *time.Time
+	MarketUpdated *time.Time
 
 	DockingAccess  CarrierDockingAccess `gorm:"type:varchar(255);not null;default:'all'"` // all, none, friends, squadron, squadronfriends
 	AllowNotorious bool                 `gorm:"type:boolean;not null;default:false"`
@@ -32,6 +45,11 @@ type Carrier struct {
 	// Cargo Space, number between 0 and 25000 inclusive
 	CargoSpace int `gorm:"type:integer;not null;default:0"`
 	CargoUsed  int `gorm:"type:integer;not null;default:0"`
+	// Journal time of the owner's CarrierStats that CargoSpace and CargoUsed come from.
+	CargoSince *time.Time
+	// When the owner last counted the whole hold (CarrierCargo). Journal changes from before
+	// then are in the count already; without a count the hold isn't tracked.
+	CargoCountedAt *time.Time
 
 	Balance          int64 `gorm:"type:bigint;not null;default:0"`
 	ReserveBalance   int64 `gorm:"type:bigint;not null;default:0"`

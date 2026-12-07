@@ -16,6 +16,8 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	publicCarrierApi.GET("/", publicGetAllCarriers)
 	publicCarrierApi.GET("/bycategory", publicGetAllCarriersSortedByCategory)
 
+	publicApi.GET("/commodities", publicGetCommodities)
+
 	publicCmdrsApi := publicApi.Group("/cmdrs")
 	publicCmdrsApi.GET("/", publicGetCmdrs)
 }

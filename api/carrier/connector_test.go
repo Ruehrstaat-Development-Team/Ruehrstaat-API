@@ -26,24 +26,24 @@ func TestConnectorWriteAllowed(t *testing.T) {
 		name    string
 		user    *entities.User
 		token   *entities.ApiToken
-		desktop bool
 		carrier *entities.Carrier
 		want    bool
 	}{
-		{"owner", owner, nil, false, owned, true},
-		{"owner via desktop", owner, nil, true, owned, true},
-		{"stranger", stranger, nil, false, owned, false},
-		{"stranger on ownerless carrier", stranger, nil, false, ownerless, false},
-		{"stranger via desktop on ownerless carrier", stranger, nil, true, ownerless, false},
-		{"admin", admin, nil, false, owned, true},
-		{"admin via desktop", admin, nil, true, owned, false},
-		{"api token with carrier access", stranger, writeToken, false, owned, true},
-		{"api token without carrier access", stranger, writeToken, false, ownerless, false},
+		// Signed in through the desktop app or the website: any carrier.
+		{"owner", owner, nil, owned, true},
+		{"stranger", stranger, nil, owned, true},
+		{"stranger on ownerless carrier", stranger, nil, ownerless, true},
+		{"admin", admin, nil, owned, true},
+		// An API token keeps its own scope.
+		{"api token of the owner", owner, &entities.ApiToken{}, owned, true},
+		{"api token of an admin", admin, &entities.ApiToken{}, ownerless, true},
+		{"api token with carrier access", stranger, writeToken, owned, true},
+		{"api token without carrier access", stranger, writeToken, ownerless, false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := connectorWriteAllowed(tt.user, tt.token, tt.desktop, tt.carrier); got != tt.want {
+			if got := connectorWriteAllowed(tt.user, tt.token, tt.carrier); got != tt.want {
 				t.Fatalf("connectorWriteAllowed() = %v, want %v", got, tt.want)
 			}
 		})
@@ -78,6 +78,12 @@ func TestCarrierRoutesLimitDesktopSessions(t *testing.T) {
 		{http.MethodPut, "/v1/carrier/" + uuid.NewString(), `{}`, http.StatusForbidden},
 		// The connector is reached: an invalid body fails validation, not authorization.
 		{http.MethodPut, "/v1/carrier/connector/jump", `{}`, http.StatusBadRequest},
+		{http.MethodPut, "/v1/carrier/connector/seen", `{}`, http.StatusBadRequest},
+		{http.MethodPut, "/v1/carrier/connector/market", `{"marketId":"1","timestamp":"2026-12-07T17:02:23Z"}`, http.StatusBadRequest},
+		{http.MethodPut, "/v1/carrier/connector/market", `{"marketId":"1","timestamp":"2026-12-07T17:02:23Z","items":[{"commodity":"steel","stock":-1}]}`, http.StatusBadRequest},
+		{http.MethodPut, "/v1/carrier/connector/trade", `{"marketId":"1","timestamp":"2026-12-07T17:02:23Z","commodity":"steel","kind":"steal","count":1}`, http.StatusBadRequest},
+		{http.MethodPut, "/v1/carrier/connector/trade", `{"marketId":"1","timestamp":"2026-12-07T17:02:23Z","commodity":"steel","kind":"buy","count":0}`, http.StatusBadRequest},
+		{http.MethodPut, "/v1/carrier/connector/seen", `{"marketId":"1","timestamp":"2026-12-07T17:02:07Z","system":"Sowiio","services":["dock",` + strings.Repeat(`"x",`, 100) + `"y"]}`, http.StatusBadRequest},
 	}
 
 	for _, tt := range tests {

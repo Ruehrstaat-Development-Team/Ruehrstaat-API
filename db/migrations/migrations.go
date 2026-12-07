@@ -33,6 +33,10 @@ var migrations = []Migration{
 	migrationInfoTables,
 	migrationGalleryTables,
 	migrationUserSquadronMembershipFix,
+	migrationCarrierJournalTimes,
+	migrationCarrierMarket,
+	migrationCommodities,
+	migrationColonisation,
 }
 
 type runtimeSchemaRequirement struct {

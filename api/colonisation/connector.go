@@ -1,0 +1,203 @@
+package colonisation
+
+import (
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"ruehrstaat-backend/auth"
+	"ruehrstaat-backend/db"
+	"ruehrstaat-backend/db/entities"
+	"ruehrstaat-backend/errors"
+	"ruehrstaat-backend/services/colonisation"
+	"ruehrstaat-backend/services/commodity"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// The connector routes take what a commander's journal shows. Every journal time is UTC in
+// RFC 3339, as the journal writes it; an upload older than what is stored changes nothing.
+
+type depotResourceDto struct {
+	// Journal symbol, as the event names it without "$" and "_name;" ("steel").
+	Commodity string `json:"commodity" binding:"required,max=64"`
+	Required  int64  `json:"required" binding:"min=0"`
+	Provided  int64  `json:"provided" binding:"min=0"`
+	Payment   int64  `json:"payment" binding:"min=0"`
+}
+
+type depotDto struct {
+	MarketID  string     `json:"marketId" binding:"required,max=20"`
+	Timestamp *time.Time `json:"timestamp" binding:"required"`
+	// From the Docked event before it; empty when the app didn't see one.
+	Name        string             `json:"name" binding:"max=128"`
+	System      string             `json:"system" binding:"max=128"`
+	StationType string             `json:"stationType" binding:"max=64"`
+	Progress    float64            `json:"progress" binding:"min=0,max=1"`
+	Complete    bool               `json:"complete"`
+	Failed      bool               `json:"failed"`
+	Resources   []depotResourceDto `json:"resources" binding:"max=100,dive"`
+}
+
+type cargoItemDto struct {
+	Commodity string `json:"commodity" binding:"required,max=64"`
+	Count     int64  `json:"count" binding:"min=0"`
+}
+
+type cargoDto struct {
+	Timestamp *time.Time `json:"timestamp" binding:"required"`
+	// The ship's whole hold without mission cargo; an empty list is an empty hold.
+	Items []cargoItemDto `json:"items" binding:"max=500,dive"`
+}
+
+// connectorUser signs in the desktop app and counts the upload against its limit, shared with
+// the carrier connector.
+func connectorUser(c *gin.Context) (*entities.User, bool) {
+	user, session, err := auth.RequireDesktopAuth(c)
+	if err != nil {
+		errors.ReturnWithError(c, err)
+		return nil, false
+	}
+	if !auth.AllowConnectorWrite(c.Request.Context(), "session:"+session.ID.String()) {
+		errors.ReturnWithError(c, colonisation.ErrRateLimited)
+		return nil, false
+	}
+	return user, true
+}
+
+// PUT /colonisation/connector/depot: a commander is docked at a construction site
+// (ColonisationConstructionDepot). Any signed-in commander may report sites.
+func connectorDepot(c *gin.Context) {
+	if _, ok := connectorUser(c); !ok {
+		return
+	}
+	dto := depotDto{}
+	if !bindJSON(c, &dto) {
+		return
+	}
+	marketID, ok := parseMarketID(dto.MarketID)
+	if !ok {
+		errors.ReturnWithError(c, colonisation.ErrSiteNotFound)
+		return
+	}
+	resources := make(entities.ConstructionResources, 0, len(dto.Resources))
+	for _, r := range dto.Resources {
+		resources = append(resources, entities.ConstructionResource{
+			Commodity: commodity.Symbol(r.Commodity), Required: r.Required, Provided: min(r.Provided, r.Required), Payment: r.Payment,
+		})
+	}
+
+	at := journalTime(dto.Timestamp, time.Now())
+	outcome := outcomeChanged
+	err := db.DB.Transaction(func(tx *gorm.DB) error {
+		site := &entities.ConstructionSite{}
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("market_id = ?", marketID).First(site).Error
+		isNew := err == gorm.ErrRecordNotFound
+		if err != nil && !isNew {
+			return err
+		}
+		if !isNew && at.Before(site.SeenAt) {
+			outcome = outcomeOutdated
+			return nil
+		}
+		if !isNew && site.Progress == dto.Progress && site.Complete == dto.Complete && site.Failed == dto.Failed && slices.Equal(site.Resources, resources) {
+			outcome = outcomeUnchanged
+		}
+		site.MarketID = marketID
+		site.SeenAt = at
+		site.Progress, site.Complete, site.Failed, site.Resources = dto.Progress, dto.Complete, dto.Failed, resources
+		// The name comes from the Docked event, which the app may not have seen.
+		if name := strings.TrimSpace(dto.Name); name != "" {
+			site.Name = name
+		}
+		if system := strings.TrimSpace(dto.System); system != "" {
+			site.System = system
+		}
+		if stationType := strings.TrimSpace(dto.StationType); stationType != "" {
+			site.StationType = stationType
+		}
+		if isNew {
+			return tx.Create(site).Error
+		}
+		if err := tx.Save(site).Error; err != nil {
+			return err
+		}
+		if site.Complete {
+			// Finished sites finish their projects.
+			return tx.Model(&entities.ColonisationProject{}).
+				Where("site_market_id = ? AND status = ?", marketID, entities.ColonisationProjectActive).
+				Updates(map[string]any{"status": entities.ColonisationProjectComplete, "updated_at": time.Now()}).Error
+		}
+		return nil
+	})
+	if err != nil {
+		internal(c, err)
+		return
+	}
+	if outcome == outcomeChanged {
+		colonisation.NotifySite(c.Request.Context(), db.DB, marketID)
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "site": outcome})
+}
+
+// PUT /colonisation/connector/cargo: the commander's ship cargo (Cargo.json). It counts in
+// the projects they take part in.
+func connectorCargo(c *gin.Context) {
+	user, ok := connectorUser(c)
+	if !ok {
+		return
+	}
+	dto := cargoDto{}
+	if !bindJSON(c, &dto) {
+		return
+	}
+	totals := map[string]int64{}
+	var order []string
+	for _, item := range dto.Items {
+		symbol := commodity.Symbol(item.Commodity)
+		if _, seen := totals[symbol]; !seen {
+			order = append(order, symbol)
+		}
+		totals[symbol] += item.Count
+	}
+	items := make(entities.CargoItems, 0, len(order))
+	for _, symbol := range order {
+		if totals[symbol] > 0 {
+			items = append(items, entities.CargoItem{Commodity: symbol, Count: totals[symbol]})
+		}
+	}
+
+	at := journalTime(dto.Timestamp, time.Now())
+	outcome := outcomeChanged
+	err := db.DB.Transaction(func(tx *gorm.DB) error {
+		cargo := &entities.CommanderCargo{}
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ?", user.ID).First(cargo).Error
+		isNew := err == gorm.ErrRecordNotFound
+		if err != nil && !isNew {
+			return err
+		}
+		if !isNew && at.Before(cargo.SeenAt) {
+			outcome = outcomeOutdated
+			return nil
+		}
+		if !isNew && slices.Equal(cargo.Items, items) {
+			outcome = outcomeUnchanged
+		}
+		cargo.UserID, cargo.Items, cargo.SeenAt = user.ID, items, at
+		if isNew {
+			return tx.Create(cargo).Error
+		}
+		return tx.Save(cargo).Error
+	})
+	if err != nil {
+		internal(c, err)
+		return
+	}
+	if outcome == outcomeChanged {
+		colonisation.NotifyUser(c.Request.Context(), db.DB, user.ID)
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "cargo": outcome})
+}

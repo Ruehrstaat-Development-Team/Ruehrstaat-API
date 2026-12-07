@@ -1,25 +1,50 @@
 package carrier
 
 import (
+	"slices"
+	"strings"
+	"time"
+
 	"ruehrstaat-backend/api/dtoerr"
 	"ruehrstaat-backend/auth"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/services/carrier"
+	"ruehrstaat-backend/services/colonisation"
+	"ruehrstaat-backend/services/commodity"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+// The connector endpoints take what a commander's journal says about a carrier. Every journal
+// time they take is UTC in RFC 3339, as the journal writes it.
 
 const (
 	CarrierJumpTypePlotted   = "jump"
 	CarrierJumpTypeCancelled = "cancel"
 )
 
+// The columns each kind of connector write changes. A write saves only its own columns, so
+// writes that arrive together don't overwrite each other's fields.
+var (
+	locationColumns = []string{"CurrentLocation", "LocationHistory", "LocationSince"}
+	servicesColumns = []string{"ServiceNames", "ServicesSince"}
+	accessColumns   = []string{"DockingAccess", "AllowNotorious"}
+	marketColumns   = []string{"MarketOrders", "MarketSince", "MarketUpdated"}
+)
+
 type carrierJumpDto struct {
 	MarketID string `json:"marketId" binding:"required"`
 	Type     string `json:"type" binding:"required"`
-	Body     string `json:"body"`
+	Body     string `json:"body" binding:"max=255"`
+	// Optional, for "jump": when the carrier departs (CarrierJumpRequest.DepartureTime).
+	DepartureTime *time.Time `json:"departureTime"`
+	// Optional, for "cancel": when the jump was cancelled.
+	Timestamp *time.Time `json:"timestamp"`
 }
 
 func carrierJump(c *gin.Context) {
@@ -35,37 +60,78 @@ func carrierJump(c *gin.Context) {
 		errors.ReturnWithError(c, carrier.ErrBadRequest)
 		return
 	}
+	if dto.Type == CarrierJumpTypePlotted && dto.Body == "" {
+		errors.ReturnWithError(c, dtoerr.InvalidDTO)
+		return
+	}
 
 	cr, ok := connectorCarrier(c, dto.MarketID)
 	if !ok {
 		return
 	}
 
-	// if type "jump" -> append currentLocation to LocationHistory and set CurrentLocation to new location else if type "cancel" -> remove last entry from LocationHistory and set CurrentLocation to last entry
-	if dto.Type == CarrierJumpTypePlotted {
-		// check if body is set
-		if dto.Body == "" {
-			errors.ReturnWithError(c, dtoerr.InvalidDTO)
-			return
+	// "jump": the carrier is at the target from its departure on, the old location goes to the
+	// history. "cancel": back to the last location in the history.
+	now := time.Now()
+	var outcome string
+	ok = writeCarrier(c, cr.ID, func(cr *entities.Carrier) []string {
+		if dto.Type == CarrierJumpTypePlotted {
+			outcome = scheduleJump(cr, journalTime(dto.DepartureTime, now, maxDepartureAhead), dto.Body)
+		} else {
+			outcome = cancelJump(cr, dto.Timestamp, now)
 		}
-
-		cr.LocationHistory = append(cr.LocationHistory, cr.CurrentLocation)
-		cr.CurrentLocation = dto.Body
-	} else if dto.Type == CarrierJumpTypeCancelled {
-		if len(cr.LocationHistory) > 0 {
-			cr.CurrentLocation = cr.LocationHistory[len(cr.LocationHistory)-1]
-			cr.LocationHistory = cr.LocationHistory[:len(cr.LocationHistory)-1]
-		}
+		return columnsIf(outcome == outcomeChanged, locationColumns)
+	})
+	if ok {
+		c.JSON(200, gin.H{"success": true, "location": outcome})
 	}
+}
 
-	// update carrier
-	if res := db.DB.Save(cr); res.Error != nil {
-		c.Error(res.Error)
-		errors.ReturnWithError(c, carrier.ErrInternalServerError)
+type carrierSeenDto struct {
+	MarketID string `json:"marketId" binding:"required"`
+	// When the journal saw the carrier.
+	Timestamp *time.Time `json:"timestamp" binding:"required"`
+	System    string     `json:"system" binding:"required,max=255"`
+	// Optional: the body the carrier is parked at, when the event names it.
+	Body string `json:"body" binding:"max=255"`
+	// Optional: the station services as the journal lists them while docked
+	// (Docked.StationServices). Leave it out when the event has none.
+	Services *[]string `json:"services" binding:"omitempty,max=100,dive,max=64"`
+}
+
+// PUT /carrier/connector/seen: a journal saw the carrier (Docked, Location or CarrierJump
+// while docked on it, or CarrierLocation). Updates where it is and, when given, its services.
+// Updates older than what is known already change nothing.
+func carrierSeen(c *gin.Context) {
+	dto := carrierSeenDto{}
+	if err := c.ShouldBindJSON(&dto); err != nil {
+		errors.ReturnWithError(c, dtoerr.InvalidDTO)
 		return
 	}
 
-	c.JSON(200, gin.H{"success": true})
+	cr, ok := connectorCarrier(c, dto.MarketID)
+	if !ok {
+		return
+	}
+
+	at := journalTime(dto.Timestamp, time.Now(), maxClockSkew)
+	result := gin.H{"success": true}
+	ok = writeCarrier(c, cr.ID, func(cr *entities.Carrier) []string {
+		// Saved even when nothing changed: the journal times move on.
+		var columns []string
+		location := seeLocation(cr, at, dto.System, dto.Body)
+		result["location"] = location
+		columns = append(columns, columnsIf(location != outcomeOutdated, locationColumns)...)
+		if dto.Services != nil {
+			services := seeServices(cr, at, *dto.Services)
+			result["services"] = services
+			columns = append(columns, columnsIf(services != outcomeOutdated, servicesColumns)...)
+		}
+		return columns
+	})
+	if ok {
+		c.JSON(200, result)
+	}
 }
 
 type carrierDockingAccessDto struct {
@@ -82,35 +148,35 @@ func updateCarrierDockingAccess(c *gin.Context) {
 		errors.ReturnWithError(c, dtoerr.InvalidDTO)
 		return
 	}
+	if err := (&entities.Carrier{}).SetDockingAccess(dto.Access); err != nil {
+		errors.ReturnWithError(c, err)
+		return
+	}
 
 	cr, ok := connectorCarrier(c, dto.MarketID)
 	if !ok {
 		return
 	}
 
-	// update carrier
-	err := cr.SetDockingAccess(dto.Access)
-	if err != nil {
-		errors.ReturnWithError(c, err)
-		return
+	ok = writeCarrier(c, cr.ID, func(cr *entities.Carrier) []string {
+		_ = cr.SetDockingAccess(dto.Access) // checked above
+		if dto.AllowNotorious != nil {
+			cr.AllowNotorious = *dto.AllowNotorious
+		}
+		return accessColumns
+	})
+	if ok {
+		c.JSON(200, gin.H{"success": true})
 	}
-	if dto.AllowNotorious != nil {
-		cr.AllowNotorious = *dto.AllowNotorious
-	}
-
-	if res := db.DB.Save(cr); res.Error != nil {
-		c.Error(res.Error)
-		errors.ReturnWithError(c, carrier.ErrInternalServerError)
-		return
-	}
-
-	c.JSON(200, gin.H{"success": true})
 }
 
 type carrierServiceDto struct {
 	MarketID  string `json:"marketId" binding:"required"`
 	Operation string `json:"operation" binding:"required"` // can be "activate", "deactivate", "pause" or "resume"
 	Service   string `json:"service" binding:"required"`   // ED Journal name of the service
+	// Optional: when the journal wrote it. Sightings of the carrier from before then don't
+	// undo the change.
+	Timestamp *time.Time `json:"timestamp"`
 }
 
 func updateCarrierService(c *gin.Context) {
@@ -121,35 +187,195 @@ func updateCarrierService(c *gin.Context) {
 		return
 	}
 
-	cr, ok := connectorCarrier(c, dto.MarketID)
-	if !ok {
-		return
-	}
-
-	// update carrier
 	service, exists := entities.CarrierServices[dto.Service]
 	if !exists {
 		errors.ReturnWithError(c, carrier.ErrBadRequest)
 		return
 	}
-
+	var add bool
 	switch dto.Operation {
 	case "activate", "resume":
-		cr.AddService(service)
+		add = true
 	case "deactivate", "pause":
-		cr.RemoveService(service)
 	default:
 		errors.ReturnWithError(c, carrier.ErrBadRequest)
 		return
 	}
 
-	if res := db.DB.Save(cr); res.Error != nil {
-		c.Error(res.Error)
-		errors.ReturnWithError(c, carrier.ErrInternalServerError)
+	cr, ok := connectorCarrier(c, dto.MarketID)
+	if !ok {
 		return
 	}
 
-	c.JSON(200, gin.H{"success": true})
+	at := journalTime(dto.Timestamp, time.Now(), maxClockSkew)
+	var outcome string
+	ok = writeCarrier(c, cr.ID, func(cr *entities.Carrier) []string {
+		if isOutdated(at, cr.ServicesSince) {
+			// The carrier was seen docked after this: its services then are newer.
+			outcome = outcomeOutdated
+			return nil
+		}
+		outcome = outcomeUnchanged
+		if add != cr.HasService(service) {
+			outcome = outcomeChanged
+		}
+		if add {
+			cr.AddService(service)
+		} else {
+			cr.RemoveService(service)
+		}
+		cr.ServicesSince = &at
+		return servicesColumns
+	})
+	if ok {
+		c.JSON(200, gin.H{"success": true, "services": outcome})
+	}
+}
+
+type carrierMarketItemDto struct {
+	// Frontier's commodity id, used to add commodities the list doesn't know yet.
+	ID int64 `json:"id" binding:"min=0"`
+	// Journal symbol, as Market.json names it without "$" and "_name;" ("steel").
+	Commodity string `json:"commodity" binding:"required,max=64"`
+	Name      string `json:"name" binding:"max=128"`
+	Category  string `json:"category" binding:"max=128"`
+	BuyPrice  int64  `json:"buyPrice" binding:"min=0"`
+	SellPrice int64  `json:"sellPrice" binding:"min=0"`
+	Stock     int64  `json:"stock" binding:"min=0"`
+	Demand    int64  `json:"demand" binding:"min=0"`
+}
+
+type carrierMarketDto struct {
+	MarketID string `json:"marketId" binding:"required"`
+	// When the market was opened (the Market event).
+	Timestamp *time.Time `json:"timestamp" binding:"required"`
+	// Every commodity of Market.json; an empty list is a market without orders.
+	Items []carrierMarketItemDto `json:"items" binding:"required,max=500,dive"`
+}
+
+// PUT /carrier/connector/market: a commander opened the carrier's commodity market. Replaces
+// the market with what Market.json showed, unless a newer one is known.
+func carrierMarket(c *gin.Context) {
+	dto := carrierMarketDto{}
+	if err := c.ShouldBindJSON(&dto); err != nil {
+		errors.ReturnWithError(c, dtoerr.InvalidDTO)
+		return
+	}
+
+	cr, ok := connectorCarrier(c, dto.MarketID)
+	if !ok {
+		return
+	}
+
+	orders := make(entities.CarrierMarketOrders, 0, len(dto.Items))
+	for _, item := range dto.Items {
+		if err := commodity.Learn(c.Request.Context(), db.DB, item.ID, item.Commodity, item.Name, item.Category); err != nil {
+			log.Println("learn commodity", item.Commodity, err)
+		}
+		orders = append(orders, entities.CarrierMarketOrder{
+			Commodity: strings.ToLower(item.Commodity), Name: item.Name, Category: item.Category,
+			Stock: item.Stock, BuyPrice: item.BuyPrice, Demand: item.Demand, SellPrice: item.SellPrice,
+		})
+	}
+
+	at := journalTime(dto.Timestamp, time.Now(), maxClockSkew)
+	var outcome string
+	var cargoOutcome string
+	ok = writeCarrierTx(c, cr.ID, func(tx *gorm.DB, cr *entities.Carrier) ([]string, error) {
+		outcome = seeMarket(cr, at, orders)
+		var err error
+		cargoOutcome, err = floorCargo(tx, cr, at, orders)
+		return columnsIf(outcome != outcomeOutdated, marketColumns), err
+	})
+	if ok {
+		if cargoOutcome == outcomeChanged {
+			colonisation.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
+		}
+		c.JSON(200, gin.H{"success": true, "market": outcome, "cargo": cargoOutcome})
+	}
+}
+
+type carrierTradeDto struct {
+	MarketID  string     `json:"marketId" binding:"required"`
+	Timestamp *time.Time `json:"timestamp" binding:"required"`
+	Commodity string     `json:"commodity" binding:"required,max=64"`
+	// The commander's side: "buy" (MarketBuy, from the carrier) or "sell" (MarketSell, to it).
+	Kind  string `json:"kind" binding:"required,oneof=buy sell"`
+	Count int64  `json:"count" binding:"required,min=1"`
+}
+
+// PUT /carrier/connector/trade: a commander bought from or sold to the carrier's commodity
+// market. Lowers what the carrier still sells or buys, for trades after the market was seen.
+func carrierTrade(c *gin.Context) {
+	dto := carrierTradeDto{}
+	if err := c.ShouldBindJSON(&dto); err != nil {
+		errors.ReturnWithError(c, dtoerr.InvalidDTO)
+		return
+	}
+
+	cr, ok := connectorCarrier(c, dto.MarketID)
+	if !ok {
+		return
+	}
+
+	at := journalTime(dto.Timestamp, time.Now(), maxClockSkew)
+	var outcome string
+	var cargoOutcome string
+	ok = writeCarrierTx(c, cr.ID, func(tx *gorm.DB, cr *entities.Carrier) ([]string, error) {
+		outcome = tradeAtMarket(cr, at, dto.Commodity, dto.Kind == "buy", dto.Count)
+		delta := dto.Count
+		if dto.Kind == "buy" {
+			delta = -delta
+		}
+		var err error
+		cargoOutcome, err = moveCargo(tx, cr, at, dto.Commodity, delta)
+		return columnsIf(outcome == outcomeChanged, marketColumns), err
+	})
+	if ok {
+		if cargoOutcome == outcomeChanged {
+			colonisation.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
+		}
+		c.JSON(200, gin.H{"success": true, "market": outcome, "cargo": cargoOutcome})
+	}
+}
+
+func columnsIf(save bool, columns []string) []string {
+	if !save {
+		return nil
+	}
+	return columns
+}
+
+// writeCarrier applies change to the carrier under a row lock and saves only the columns
+// change returns (none: nothing is saved). Connector writes that arrive together then
+// neither lose updates (two trades) nor overwrite each other's fields (a sighting and a
+// trade). On failure the error response is already written.
+func writeCarrier(c *gin.Context, id uuid.UUID, change func(cr *entities.Carrier) []string) bool {
+	return writeCarrierTx(c, id, func(_ *gorm.DB, cr *entities.Carrier) ([]string, error) {
+		return change(cr), nil
+	})
+}
+
+// writeCarrierTx is writeCarrier for changes that also write other tables (the cargo ledger)
+// in the same transaction, under the carrier's lock.
+func writeCarrierTx(c *gin.Context, id uuid.UUID, change func(tx *gorm.DB, cr *entities.Carrier) ([]string, error)) bool {
+	err := db.DB.Transaction(func(tx *gorm.DB) error {
+		cr := &entities.Carrier{}
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).First(cr).Error; err != nil {
+			return err
+		}
+		columns, err := change(tx, cr)
+		if err != nil || len(columns) == 0 {
+			return err
+		}
+		return tx.Model(cr).Select(slices.Concat(columns, []string{"UpdatedAt"})).Updates(cr).Error
+	})
+	if err != nil {
+		c.Error(err)
+		errors.ReturnWithError(c, carrier.ErrInternalServerError)
+		return false
+	}
+	return true
 }
 
 // connectorCarrier loads the carrier a connector write targets and checks that the caller may
@@ -173,16 +399,12 @@ func connectorCarrier(c *gin.Context, marketID string) (*entities.Carrier, bool)
 
 	cr := &entities.Carrier{}
 	if res := db.DB.Where("market_id = ?", marketID).First(cr); res.Error != nil {
-		// Only callers that may write any carrier learn whether it exists.
-		if desktop == nil && (user.IsAdmin || (token != nil && token.HasFullWriteAccess)) {
-			errors.ReturnWithError(c, carrier.ErrCarrierNotFound)
-		} else {
-			errors.ReturnWithError(c, carrier.ErrForbidden)
-		}
+		// Any signed-in user may update any carrier, so its existence is no secret.
+		errors.ReturnWithError(c, carrier.ErrCarrierNotFound)
 		return nil, false
 	}
 
-	if !connectorWriteAllowed(user, token, desktop != nil, cr) {
+	if !connectorWriteAllowed(user, token, cr) {
 		errors.ReturnWithError(c, carrier.ErrForbidden)
 		return nil, false
 	}
@@ -190,13 +412,15 @@ func connectorCarrier(c *gin.Context, marketID string) (*entities.Carrier, bool)
 	return cr, true
 }
 
-// connectorWriteAllowed: owners may always write their carrier. A desktop app writes only its
-// user's own carriers (the journal describes nothing else); other callers keep the admin and
-// API-token rights. A carrier without an owner is never writable through ownership.
-func connectorWriteAllowed(user *entities.User, token *entities.ApiToken, desktop bool, cr *entities.Carrier) bool {
-	ownsCarrier := cr.OwnerID != nil && *cr.OwnerID == user.ID
-	if desktop {
-		return ownsCarrier
+// connectorWriteAllowed: every signed-in user, through the desktop app or the website, may
+// report what their journal shows about any carrier. The journal is the source of truth for
+// these facts, and the connector can't touch the website's own fields (market ID, name,
+// callsign, owner, category). An API token keeps the carriers it was given: its user's own,
+// all of them for an admin, and those it has write access to.
+func connectorWriteAllowed(user *entities.User, token *entities.ApiToken, cr *entities.Carrier) bool {
+	if token == nil {
+		return true
 	}
-	return ownsCarrier || user.IsAdmin || (token != nil && token.HasWriteAccessToCarrier(cr.ID))
+	ownsCarrier := cr.OwnerID != nil && *cr.OwnerID == user.ID
+	return ownsCarrier || user.IsAdmin || token.HasWriteAccessToCarrier(cr.ID)
 }

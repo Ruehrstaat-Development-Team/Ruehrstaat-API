@@ -7,6 +7,7 @@ import (
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/serialize"
 	"ruehrstaat-backend/services/carrier"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -138,6 +139,8 @@ func updateCarrierOverride(c *gin.Context) {
 		return
 	}
 
+	before := journalState(&cr)
+
 	// update Carrier
 	cr.MarketID = carrierDto.MarketID
 	cr.Name = carrierDto.Name
@@ -186,6 +189,7 @@ func updateCarrierOverride(c *gin.Context) {
 		errors.ReturnWithError(c, carrier.ErrInvalidCarrierServices)
 		return
 	}
+	before.stampEdits(&cr, time.Now())
 
 	if res := db.DB.Save(&cr); res.Error != nil {
 		errors.ReturnWithError(c, carrier.ErrInternalServerError)
@@ -238,6 +242,7 @@ func updateCarrier(c *gin.Context) {
 		return
 	}
 
+	before := journalState(&cr)
 	marketOrCallsignChanged := false
 
 	// update Carrier
@@ -327,6 +332,7 @@ func updateCarrier(c *gin.Context) {
 			return
 		}
 	}
+	before.stampEdits(&cr, time.Now())
 
 	if res := db.DB.Save(&cr); res.Error != nil {
 		errors.ReturnWithError(c, carrier.ErrInternalServerError)
