@@ -19,6 +19,7 @@ func TestConnectorKeepsFuelAndBankUpToDate(t *testing.T) {
 
 	// The owner opens carrier management: hold, fuel and bank at once (from the journal).
 	stats := ct.put("stats", `{"marketId":"3706017536","timestamp":"2026-12-07T21:54:52Z","cargo":9654,"capacity":25000,"fuel":650,
+		"services":6370,"shipPacks":0,"modulePacks":456,"reserved":120,
 		"finance":{"balance":905895432,"reserveBalance":824371245,"availableBalance":81524187}}`)
 	if stats["stats"] != outcomeChanged || stats["fuel"] != outcomeChanged || stats["finance"] != outcomeChanged {
 		t.Fatalf("stats = %v", stats)
@@ -27,6 +28,14 @@ func TestConnectorKeepsFuelAndBankUpToDate(t *testing.T) {
 	if cr.CargoUsed != 9654 || !cr.FuelSince.Equal(at("21:54:52")) || !cr.FinanceSince.Equal(at("21:54:52")) {
 		t.Fatalf("stats = cargo %d, times %v %v", cr.CargoUsed, cr.FuelSince, cr.FinanceSince)
 	}
+	checkSpace := func(step string, cr *entities.Carrier) {
+		t.Helper()
+		if cr.ServicesSpace == nil || *cr.ServicesSpace != 6370 || cr.ShipPacksSpace == nil || *cr.ShipPacksSpace != 0 ||
+			cr.ModulePacksSpace == nil || *cr.ModulePacksSpace != 456 || cr.CargoReserved == nil || *cr.CargoReserved != 120 {
+			t.Fatalf("%s: space = %v %v %v %v", step, cr.ServicesSpace, cr.ShipPacksSpace, cr.ModulePacksSpace, cr.CargoReserved)
+		}
+	}
+	checkSpace("stats", cr)
 
 	// Someone donates tritium; a donation from before the stats changes nothing.
 	if fuel := ct.put("fuel", `{"marketId":"3706017536","timestamp":"2026-12-07T22:00:00Z","fuel":1000}`); fuel["fuel"] != outcomeChanged {
@@ -61,7 +70,12 @@ func TestConnectorKeepsFuelAndBankUpToDate(t *testing.T) {
 	if stats := ct.put("stats", `{"marketId":"3706017536","timestamp":"2026-12-07T22:10:00Z","cargo":8000,"capacity":25000}`); stats["fuel"] != nil || stats["finance"] != nil {
 		t.Fatalf("stats without fuel and bank = %v", stats)
 	}
-	check("old app", 1000, -76791807, 0, -76791807)
+	cr = check("old app", 1000, -76791807, 0, -76791807)
+	// ...and the rest of the space usage too, while the hold itself moves on.
+	if cr.CargoUsed != 8000 {
+		t.Fatalf("old app: cargo %d", cr.CargoUsed)
+	}
+	checkSpace("old app", cr)
 }
 
 func TestFirstBankTransferWithoutKnownAvailableBalance(t *testing.T) {

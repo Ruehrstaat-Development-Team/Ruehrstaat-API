@@ -70,12 +70,29 @@ func setFinance(cr *entities.Carrier, at time.Time, finance financeDto) (string,
 	return outcome, financeColumns
 }
 
+// setSpace stores one SpaceUsage figure; nil (not sent) keeps what is known. It reports
+// whether the value changed.
+func setSpace(field **int, value *int64) bool {
+	if value == nil {
+		return false
+	}
+	space := int(*value)
+	changed := *field == nil || **field != space
+	*field = &space
+	return changed
+}
+
 type carrierStatsDto struct {
 	MarketID  string     `json:"marketId" binding:"required"`
 	Timestamp *time.Time `json:"timestamp" binding:"required"`
 	// CarrierStats SpaceUsage: everything stored, and the hold's size.
 	Cargo    int64 `json:"cargo" binding:"min=0,max=100000"`
 	Capacity int64 `json:"capacity" binding:"min=0,max=100000"`
+	// The rest of SpaceUsage (Crew is the services' space); older apps don't send it.
+	Services    *int64 `json:"services" binding:"omitempty,min=0,max=100000"`
+	ShipPacks   *int64 `json:"shipPacks" binding:"omitempty,min=0,max=100000"`
+	ModulePacks *int64 `json:"modulePacks" binding:"omitempty,min=0,max=100000"`
+	Reserved    *int64 `json:"reserved" binding:"omitempty,min=0,max=100000"`
 	// FuelLevel and Finance; older apps send only the hold.
 	Fuel    *int        `json:"fuel" binding:"omitempty,min=0,max=1000"`
 	Finance *financeDto `json:"finance"`
@@ -99,11 +116,18 @@ func carrierStats(c *gin.Context) {
 		if isOutdated(at, cr.CargoSince) {
 			response["stats"] = outcomeOutdated
 		} else {
-			response["stats"] = outcomeChanged
-			if int64(cr.CargoUsed) == dto.Cargo && int64(cr.CargoSpace) == dto.Capacity {
-				response["stats"] = outcomeUnchanged
-			}
+			changed := int64(cr.CargoUsed) != dto.Cargo || int64(cr.CargoSpace) != dto.Capacity
 			cr.CargoUsed, cr.CargoSpace, cr.CargoSince = int(dto.Cargo), int(dto.Capacity), &at
+			for _, space := range []struct {
+				field **int
+				value *int64
+			}{{&cr.ServicesSpace, dto.Services}, {&cr.ShipPacksSpace, dto.ShipPacks}, {&cr.ModulePacksSpace, dto.ModulePacks}, {&cr.CargoReserved, dto.Reserved}} {
+				changed = setSpace(space.field, space.value) || changed
+			}
+			response["stats"] = outcomeUnchanged
+			if changed {
+				response["stats"] = outcomeChanged
+			}
 			columns = append(columns, cargoStatsColumns...)
 		}
 		if dto.Fuel != nil {

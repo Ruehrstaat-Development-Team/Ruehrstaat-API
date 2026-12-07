@@ -63,7 +63,16 @@ func (s *CarrierSerializer) Serialize(carrier entities.Carrier) interface{} {
 		obj.Add("balance", carrier.Balance)
 		obj.Add("reserveBalance", carrier.ReserveBalance)
 		obj.Add("availableBalance", carrier.AvailableBalance)
+		// How the capacity is used besides cargo, once the owner's app reported it.
+		for key, space := range map[string]*int{"servicesSpace": carrier.ServicesSpace, "shipPacksSpace": carrier.ShipPacksSpace, "modulePacksSpace": carrier.ModulePacksSpace, "cargoReserved": carrier.CargoReserved} {
+			if space != nil {
+				obj.Add(key, *space)
+			}
+		}
 		// Journal times of the values, when a commander's app reported them.
+		if carrier.CargoSince != nil {
+			obj.Add("cargoSince", carrier.CargoSince)
+		}
 		if carrier.FuelSince != nil {
 			obj.Add("fuelSince", carrier.FuelSince)
 		}

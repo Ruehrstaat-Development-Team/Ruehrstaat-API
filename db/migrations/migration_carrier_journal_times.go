@@ -39,6 +39,17 @@ var migrationCarrierTelemetryTimes = Migration{
 	},
 }
 
+const migrationCarrierSpaceUsageID = "20261208_004_carrier_space_usage"
+
+var migrationCarrierSpaceUsage = Migration{
+	ID:       migrationCarrierSpaceUsageID,
+	Desc:     "Add how a carrier's capacity is used besides cargo",
+	Requires: []string{"carriers"},
+	Up: func(db *gorm.DB) error {
+		return addCarrierColumns(db, "ServicesSpace", "ShipPacksSpace", "ModulePacksSpace", "CargoReserved")
+	},
+}
+
 func addCarrierColumns(db *gorm.DB, fields ...string) error {
 	for _, field := range fields {
 		if db.Migrator().HasColumn(&entities.Carrier{}, field) {

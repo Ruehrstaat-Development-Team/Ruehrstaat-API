@@ -24,7 +24,7 @@ import (
 
 const outcomeUntracked = "untracked"
 
-var cargoStatsColumns = []string{"CargoSpace", "CargoUsed", "CargoSince"}
+var cargoStatsColumns = []string{"CargoSpace", "CargoUsed", "CargoSince", "ServicesSpace", "ShipPacksSpace", "ModulePacksSpace", "CargoReserved"}
 
 // cargoBase is when a commodity's count was last set: its own count or the whole hold's.
 func cargoBase(cr *entities.Carrier, row *entities.CarrierCargo) *time.Time {

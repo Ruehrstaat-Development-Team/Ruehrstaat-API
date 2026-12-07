@@ -49,6 +49,13 @@ type Carrier struct {
 	CargoUsed  int `gorm:"type:integer;not null;default:0"`
 	// Journal time of the owner's CarrierStats that CargoSpace and CargoUsed come from.
 	CargoSince *time.Time
+	// The rest of that CarrierStats SpaceUsage, nil until an app reported it: the space
+	// installed services (their crew) take, ship and module packs, and space reserved for
+	// buy orders.
+	ServicesSpace    *int
+	ShipPacksSpace   *int
+	ModulePacksSpace *int
+	CargoReserved    *int
 	// When the owner last counted the whole hold (CarrierCargo). Journal changes from before
 	// then are in the count already; without a count the hold isn't tracked.
 	CargoCountedAt *time.Time
