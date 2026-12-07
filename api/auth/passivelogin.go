@@ -11,7 +11,13 @@ import (
 )
 
 func requestPassiveLoginToken(c *gin.Context) {
-	token, sessionId, err := auth.RequestPassiveLoginToken(c.Request.Context(), c.ClientIP())
+	client := auth.PassiveLoginClient{}
+	if c.Query("client") == auth.PassiveLoginClientDesktop {
+		client.Type = auth.PassiveLoginClientDesktop
+		client.DeviceName = auth.NormalizeDesktopDeviceName(c.Query("device"))
+	}
+
+	token, sessionId, err := auth.RequestPassiveLoginTokenForClient(c.Request.Context(), c.ClientIP(), client)
 	if err != nil {
 		c.Error(err.Error())
 		if err == auth.ErrPassiveLoginRequestRateLimited {
@@ -30,7 +36,8 @@ type VerifyPassiveLoginTokenDTO struct {
 }
 
 func verifyPassiveLoginToken(c *gin.Context) {
-	user, err := auth.RequireSessionBoundAuth(c)
+	// Approving hands out a long-lived credential, so it needs a recent sign-in.
+	user, _, err := auth.RequireFreshBrowserSession(c)
 	if err != nil {
 		errors.ReturnWithError(c, err)
 		return
@@ -78,6 +85,14 @@ func completePassiveLogin(c *gin.Context) {
 	token := dto.Token
 	sessionID := dto.SessionID
 
+	// A desktop app gets its own bearer-only session; only a non-browser client may receive it.
+	client := auth.PassiveLoginClientFor(token)
+	desktop := client.Type == auth.PassiveLoginClientDesktop
+	if desktop && !auth.IsNonBrowserRequest(c.Request) {
+		errors.ReturnWithError(c, auth.ErrDesktopRequestFromBrowser)
+		return
+	}
+
 	userId, err := auth.CompletePassiveLogin(token, sessionID)
 	if err != nil {
 		c.Error(err.Error())
@@ -105,6 +120,17 @@ func completePassiveLogin(c *gin.Context) {
 		} else {
 			errors.ReturnWithError(c, auth.ErrPassiveLoginCompletionFailed)
 		}
+		return
+	}
+
+	if desktop {
+		pair, err := auth.CreateDesktopSessionForUser(c, &user, client.DeviceName)
+		if err != nil {
+			c.Error(err.Error())
+			errors.ReturnWithError(c, auth.ErrPassiveLoginCompletionFailed)
+			return
+		}
+		writeDesktopTokenResponse(c, pair)
 		return
 	}
 

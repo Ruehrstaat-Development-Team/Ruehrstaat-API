@@ -184,6 +184,15 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	authApi.GET("/passivelogin", requestPassiveLoginToken)
 	authApi.PUT("/passivelogin", verifyPassiveLoginToken)
 	authApi.POST("/passivelogin", completePassiveLogin)
+
+	// Used by the desktop app itself (bearer and body tokens, no browser).
+	authApi.POST("/desktop/refresh", refreshDesktopSession)
+	authApi.POST("/desktop/logout", logoutDesktopSession)
+	authApi.GET("/desktop/me", getDesktopUser)
+
+	// Used by the website to list and sign out linked desktop apps.
+	authApi.GET("/devices", listDesktopDevices)
+	authApi.DELETE("/devices/:id", revokeDesktopDevice)
 }
 
 func register(c *gin.Context) {

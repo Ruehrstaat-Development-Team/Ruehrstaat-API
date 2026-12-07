@@ -258,22 +258,28 @@ func loginOtpPasswordBindingMatches(user *entities.User, passwordHash string) bo
 }
 
 func CreateTokenPairForUser(c *gin.Context, user *entities.User) (*TokenPair, *errors.RstError) {
-	now := time.Now()
 	sessionType := entities.SessionTypeBrowser
 	if isTrustedServiceRequest(c.Request) {
 		sessionType = entities.SessionTypeService
 	}
+	return createSessionForUser(c, user, sessionType, nil, 24*time.Hour*30)
+}
+
+func createSessionForUser(c *gin.Context, user *entities.User, sessionType string, deviceName *string, ttl time.Duration) (*TokenPair, *errors.RstError) {
+	now := time.Now()
 	session := &entities.RefreshToken{
+		ID:          uuid.New(),
 		UserID:      user.ID,
 		Token:       "",
 		TokenHash:   "",
 		IsRevoked:   false,
 		ClientIP:    c.ClientIP(),
 		UserAgent:   c.Request.UserAgent(),
-		ExpiresAt:   now.Add(24 * time.Hour * 30),
+		ExpiresAt:   now.Add(ttl),
 		LastUsedAt:  &now,
 		AuthTime:    now,
 		SessionType: sessionType,
+		DeviceName:  deviceName,
 	}
 	if err := db.DB.WithContext(c.Request.Context()).Create(session).Error; err != nil {
 		return nil, errors.NewDBErrorFromError(err)
@@ -405,6 +411,13 @@ func Logout(c *gin.Context, refreshToken string, all bool) *errors.RstError {
 // Refreshes the access token with the given refresh token. If the refresh token is invalid, an error is returned.
 // The refresh token will be rotated, so that the old one is no longer valid.
 func Refresh(c *gin.Context, refreshToken string) (*TokenPair, *errors.RstError) {
+	return refreshSession(c, refreshToken, false)
+}
+
+// refreshSession rotates a refresh token. Browser and service sessions refresh through the
+// cookie endpoint, desktop sessions only through the desktop endpoint (desktop == true), where
+// each refresh also slides the session's expiry forward.
+func refreshSession(c *gin.Context, refreshToken string, desktop bool) (*TokenPair, *errors.RstError) {
 	decoded, decodeErr := decodeToken(getRefreshTokenSecret(), refreshToken, "ruehrstaat.org")
 	if decodeErr != nil {
 		return nil, ErrUsedRefreshToken
@@ -438,6 +451,12 @@ func Refresh(c *gin.Context, refreshToken string) (*TokenPair, *errors.RstError)
 		if existing.ExpiresAt.Unix() <= now.Unix() {
 			return ErrUsedRefreshToken.Error()
 		}
+		if (existing.SessionType == entities.SessionTypeDesktop) != desktop {
+			return ErrUsedRefreshToken.Error()
+		}
+		if desktop {
+			existing.ExpiresAt = now.Add(DesktopSessionTTL)
+		}
 
 		user := &entities.User{}
 		if err := tx.WithContext(c.Request.Context()).Where("id = ?", decoded.Subject).First(user).Error; err != nil {
@@ -461,13 +480,17 @@ func Refresh(c *gin.Context, refreshToken string) (*TokenPair, *errors.RstError)
 		identityToken = generatedIdentity
 		jti = generatedJTI
 
-		return tx.Model(&entities.RefreshToken{}).Where("id = ?", existing.ID).Updates(map[string]any{
+		updates := map[string]any{
 			"token_hash":   util.HashToken(newRefresh),
 			"token":        "",
 			"last_used_at": now,
 			"client_ip":    c.ClientIP(),
 			"user_agent":   c.Request.UserAgent(),
-		}).Error
+		}
+		if desktop {
+			updates["expires_at"] = existing.ExpiresAt
+		}
+		return tx.Model(&entities.RefreshToken{}).Where("id = ?", existing.ID).Updates(updates).Error
 	})
 	if txErr != nil {
 		if shouldRevokeAll {

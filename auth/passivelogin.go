@@ -12,7 +12,20 @@ import (
 	jsoniter "github.com/json-iterator/go"
 )
 
+// PassiveLoginClient describes who asked for a passive login. It is self-reported by the
+// requester and only decides which kind of session the completion creates.
+type PassiveLoginClient struct {
+	Type       string `json:"type"`
+	DeviceName string `json:"deviceName"`
+}
+
+const PassiveLoginClientDesktop = "desktop"
+
 func RequestPassiveLoginToken(ctx context.Context, clientIP string) (string, string, *errors.RstError) {
+	return RequestPassiveLoginTokenForClient(ctx, clientIP, PassiveLoginClient{})
+}
+
+func RequestPassiveLoginTokenForClient(ctx context.Context, clientIP string, client PassiveLoginClient) (string, string, *errors.RstError) {
 	if err := checkPassiveLoginRequestRateLimit(ctx, clientIP); err != nil {
 		return "", "", err
 	}
@@ -36,6 +49,9 @@ func RequestPassiveLoginToken(ctx context.Context, clientIP string) (string, str
 	// save token in redis with 5 minute expiration
 	cache.BeginSpecificState("passive_login", token, "pending", time.Minute*5)
 	cache.BeginSpecificState("passive_login_session", token, sessionID, time.Minute*10)
+	if client.Type != "" {
+		cache.BeginSpecificState("passive_login_client", token, client, time.Minute*10)
+	}
 
 	return token, sessionID, nil
 }
@@ -143,6 +159,7 @@ func CompletePassiveLogin(token string, sessionID string) (*string, *errors.RstE
 	if !cache.EndState("passive_login_session", token, &consumedSessionID) {
 		return nil, ErrInvalidToken
 	}
+	cache.DeleteState("passive_login_client", token)
 
 	if consumedSessionID != sessionID {
 		return nil, ErrInvalidToken
@@ -150,4 +167,14 @@ func CompletePassiveLogin(token string, sessionID string) (*string, *errors.RstE
 
 	// return user_id
 	return &userID, nil
+}
+
+// PassiveLoginClientFor returns what the requester said about itself. Read it before
+// CompletePassiveLogin, which clears it.
+func PassiveLoginClientFor(token string) PassiveLoginClient {
+	client := PassiveLoginClient{}
+	if token == "" || !cache.GetState("passive_login_client", token, &client) {
+		return PassiveLoginClient{}
+	}
+	return client
 }
