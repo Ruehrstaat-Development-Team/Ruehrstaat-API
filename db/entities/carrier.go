@@ -41,6 +41,8 @@ type Carrier struct {
 
 	// Fuel Level, number between 0 and 1000 inclusive
 	FuelLevel int `gorm:"type:integer;not null;default:0"`
+	// Journal time FuelLevel is known from (the owner's CarrierStats or a tritium donation).
+	FuelSince *time.Time
 
 	// Cargo Space, number between 0 and 25000 inclusive
 	CargoSpace int `gorm:"type:integer;not null;default:0"`
@@ -54,6 +56,9 @@ type Carrier struct {
 	Balance          int64 `gorm:"type:bigint;not null;default:0"`
 	ReserveBalance   int64 `gorm:"type:bigint;not null;default:0"`
 	AvailableBalance int64 `gorm:"type:bigint;not null;default:0"`
+	// Journal time the balances are known from (the owner's CarrierStats, CarrierFinance or
+	// a bank transfer).
+	FinanceSince *time.Time
 
 	// Optional OwnerID (User)
 	OwnerID *uuid.UUID `gorm:"type:uuid;index"`

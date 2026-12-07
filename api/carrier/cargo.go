@@ -162,43 +162,6 @@ func carrierCargoTransfer(c *gin.Context) {
 	}
 }
 
-type carrierStatsDto struct {
-	MarketID  string     `json:"marketId" binding:"required"`
-	Timestamp *time.Time `json:"timestamp" binding:"required"`
-	// CarrierStats SpaceUsage: everything stored, and the hold's size.
-	Cargo    int64 `json:"cargo" binding:"min=0,max=100000"`
-	Capacity int64 `json:"capacity" binding:"min=0,max=100000"`
-}
-
-// PUT /carrier/connector/stats: the owner opened carrier management (CarrierStats).
-func carrierStats(c *gin.Context) {
-	dto := carrierStatsDto{}
-	if err := c.ShouldBindJSON(&dto); err != nil {
-		errors.ReturnWithError(c, dtoerr.InvalidDTO)
-		return
-	}
-	cr, ok := connectorCarrier(c, dto.MarketID)
-	if !ok {
-		return
-	}
-	at := journalTime(dto.Timestamp, time.Now(), maxClockSkew)
-	outcome := outcomeChanged
-	ok = writeCarrier(c, cr.ID, func(cr *entities.Carrier) []string {
-		if isOutdated(at, cr.CargoSince) {
-			outcome = outcomeOutdated
-			return nil
-		}
-		if int64(cr.CargoUsed) == dto.Cargo && int64(cr.CargoSpace) == dto.Capacity {
-			outcome = outcomeUnchanged
-		}
-		cr.CargoUsed, cr.CargoSpace, cr.CargoSince = int(dto.Cargo), int(dto.Capacity), &at
-		return cargoStatsColumns
-	})
-	if ok {
-		c.JSON(http.StatusOK, gin.H{"success": true, "stats": outcome})
-	}
-}
-
 type cargoCountItemDto struct {
 	Commodity string `json:"commodity" binding:"required,max=64"`
 	Count     int64  `json:"count" binding:"min=0,max=100000"`

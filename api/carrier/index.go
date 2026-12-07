@@ -43,6 +43,8 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	connectorApi.PUT("/trade", carrierTrade)
 	connectorApi.PUT("/transfer", carrierCargoTransfer)
 	connectorApi.PUT("/stats", carrierStats)
+	connectorApi.PUT("/fuel", carrierFuel)
+	connectorApi.PUT("/finance", carrierFinance)
 
 }
 

@@ -35,7 +35,7 @@ func newConnectorTest(t *testing.T) *connectorTest {
 		service_names TEXT NOT NULL DEFAULT '{}', services_since DATETIME,
 		market_orders TEXT, market_since DATETIME, market_updated DATETIME, cargo_since DATETIME, cargo_counted_at DATETIME,
 		docking_access TEXT NOT NULL DEFAULT 'all', allow_notorious BOOLEAN NOT NULL DEFAULT false,
-		fuel_level INTEGER NOT NULL DEFAULT 0, cargo_space INTEGER NOT NULL DEFAULT 0, cargo_used INTEGER NOT NULL DEFAULT 0,
+		fuel_level INTEGER NOT NULL DEFAULT 0, fuel_since DATETIME, finance_since DATETIME, cargo_space INTEGER NOT NULL DEFAULT 0, cargo_used INTEGER NOT NULL DEFAULT 0,
 		balance INTEGER NOT NULL DEFAULT 0, reserve_balance INTEGER NOT NULL DEFAULT 0, available_balance INTEGER NOT NULL DEFAULT 0,
 		owner_id TEXT, category TEXT NOT NULL DEFAULT 'other')`).Error; err != nil {
 		t.Fatal(err)
@@ -78,6 +78,24 @@ func (ct *connectorTest) put(path, body string) map[string]any {
 	var result map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &result)
 	return result
+}
+
+// status sends a connector write and returns only the status code.
+func (ct *connectorTest) status(path, body string) int {
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "https://api.example/v1/carrier/connector/"+path, strings.NewReader(body))
+	req.Header.Set("User-Agent", "RuehrstaatDesktop/test")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+ct.bearer)
+	ct.router.ServeHTTP(w, req)
+	return w.Code
+}
+
+func (ct *connectorTest) exec(sql string) {
+	ct.t.Helper()
+	if err := db.DB.Exec(sql).Error; err != nil {
+		ct.t.Fatal(err)
+	}
 }
 
 func (ct *connectorTest) load() *entities.Carrier {

@@ -28,6 +28,17 @@ var migrationCarrierMarket = Migration{
 	},
 }
 
+const migrationCarrierTelemetryTimesID = "20261208_003_carrier_telemetry_times"
+
+var migrationCarrierTelemetryTimes = Migration{
+	ID:       migrationCarrierTelemetryTimesID,
+	Desc:     "Add the journal times a carrier's fuel and bank are known from",
+	Requires: []string{"carriers"},
+	Up: func(db *gorm.DB) error {
+		return addCarrierColumns(db, "FuelSince", "FinanceSince")
+	},
+}
+
 func addCarrierColumns(db *gorm.DB, fields ...string) error {
 	for _, field := range fields {
 		if db.Migrator().HasColumn(&entities.Carrier{}, field) {

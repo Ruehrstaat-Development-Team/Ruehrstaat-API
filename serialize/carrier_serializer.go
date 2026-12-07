@@ -63,6 +63,13 @@ func (s *CarrierSerializer) Serialize(carrier entities.Carrier) interface{} {
 		obj.Add("balance", carrier.Balance)
 		obj.Add("reserveBalance", carrier.ReserveBalance)
 		obj.Add("availableBalance", carrier.AvailableBalance)
+		// Journal times of the values, when a commander's app reported them.
+		if carrier.FuelSince != nil {
+			obj.Add("fuelSince", carrier.FuelSince)
+		}
+		if carrier.FinanceSince != nil {
+			obj.Add("financeSince", carrier.FinanceSince)
+		}
 	}
 
 	return obj
