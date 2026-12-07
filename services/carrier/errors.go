@@ -31,4 +31,6 @@ var (
 	ErrUnauthorized = errors.New(4001, *ErrPackageCarrier, 401, "", "Unauthorized")
 
 	ErrInternalServerError = errors.NewWithInternalMessage(5001, *ErrPackageCarrier, 500, "", "Internal Server Error", "In sentry there might be a more detailed error above")
+
+	ErrRateLimited = errors.New(9001, *ErrPackageCarrier, 429, "", "Too many connector updates")
 )

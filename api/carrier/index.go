@@ -1,12 +1,14 @@
 package carrier
 
 import (
+	"net/http"
 	"ruehrstaat-backend/auth"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/logging"
 	"ruehrstaat-backend/services/carrier"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -58,12 +60,45 @@ func carrierTokenAuthMiddleware() gin.HandlerFunc {
 			c.Set("user", user)
 		} else {
 			current, authErr := auth.RequireSessionBoundAuth(c)
-			if authErr != nil {
-				errors.MiddlewareAbortWithError(c, carrier.ErrUnauthorized)
+			if authErr == nil {
+				c.Set("user", current)
 				return
 			}
 
-			c.Set("user", current)
+			// A linked desktop app may read carriers and use the connector, nothing else.
+			desktopUser, session, desktopErr := auth.RequireDesktopAuth(c)
+			if desktopErr != nil {
+				errors.MiddlewareAbortWithError(c, carrier.ErrUnauthorized)
+				return
+			}
+			if !desktopRouteAllowed(c) {
+				errors.MiddlewareAbortWithError(c, carrier.ErrForbidden)
+				return
+			}
+
+			c.Set("user", desktopUser)
+			c.Set(desktopSessionKey, session)
 		}
 	}
+}
+
+const desktopSessionKey = "desktopSession"
+
+func desktopRouteAllowed(c *gin.Context) bool {
+	switch c.Request.Method {
+	case http.MethodGet, http.MethodHead:
+		return true
+	case http.MethodPut:
+		return strings.Contains(c.FullPath(), "/carrier/connector/")
+	}
+	return false
+}
+
+func desktopSessionFrom(c *gin.Context) *entities.RefreshToken {
+	if value, ok := c.Get(desktopSessionKey); ok {
+		if session, ok := value.(*entities.RefreshToken); ok {
+			return session
+		}
+	}
+	return nil
 }
