@@ -280,7 +280,7 @@ func (CarrierCargo) TableName() string { return "carrier_cargo" }
 // journal's commander in lower case, empty for uploads that didn't name one.
 type CommanderCargo struct {
 	UserID    uuid.UUID  `gorm:"type:uuid;primaryKey"`
-	Commander string     `gorm:"type:varchar(255);primaryKey;not null"`
+	Commander string     `gorm:"type:varchar(255);primaryKey;not null;default:''"`
 	Items     CargoItems `gorm:"type:jsonb"`
 	SeenAt    time.Time  `gorm:"not null"` // journal time
 	UpdatedAt time.Time
