@@ -1,6 +1,8 @@
 package users
 
 import (
+	"slices"
+
 	"ruehrstaat-backend/api/dtoerr"
 	"ruehrstaat-backend/auth"
 	"ruehrstaat-backend/db"
@@ -114,6 +116,21 @@ func editUser(c *gin.Context) {
 			lockedUser.CmdrName = userDTO.CmdrName
 			columns = append(columns, "CmdrName")
 		}
+		if userDTO.AltCmdrNames != nil || userDTO.CmdrName != "" {
+			// A new main commander leaves the others' list, where it may have been before.
+			names := []string(lockedUser.AltCmdrNames)
+			if userDTO.AltCmdrNames != nil {
+				names = *userDTO.AltCmdrNames
+			}
+			clean, ok := entities.CleanAltCmdrNames(lockedUser.CmdrName, names)
+			if !ok {
+				return auth.ErrInvalidAltCmdrNames.Error()
+			}
+			if !slices.Equal(clean, lockedUser.AltCmdrNameList()) {
+				lockedUser.AltCmdrNames = clean
+				columns = append(columns, "AltCmdrNames")
+			}
+		}
 		if userDTO.IsAdmin != nil {
 			lockedUser.IsAdmin = *userDTO.IsAdmin
 			columns = append(columns, "IsAdmin")
@@ -164,6 +181,10 @@ func editUser(c *gin.Context) {
 		}
 		if err2.Error() == auth.ErrEmailTaken.String() {
 			errors.ReturnWithError(c, auth.ErrEmailTaken)
+			return
+		}
+		if err2.Error() == auth.ErrInvalidAltCmdrNames.String() {
+			errors.ReturnWithError(c, auth.ErrInvalidAltCmdrNames)
 			return
 		}
 		c.Error(err2)

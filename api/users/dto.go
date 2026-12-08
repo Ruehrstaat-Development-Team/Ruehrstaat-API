@@ -6,6 +6,8 @@ type editUserBody struct {
 	Email    string `json:"email"`
 	Nickname string `json:"nickname"`
 	CmdrName string `json:"cmdrName"`
+	// The other Elite accounts; replaces the list when given.
+	AltCmdrNames *[]string `json:"altCmdrNames"`
 
 	IsBanned *bool `json:"isBanned"`
 	IsAdmin  *bool `json:"isAdmin"`

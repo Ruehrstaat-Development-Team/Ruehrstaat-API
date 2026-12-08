@@ -203,3 +203,33 @@ func TestNormalizeDesktopDeviceName(t *testing.T) {
 		}
 	}
 }
+
+func TestRequireOwnCommander(t *testing.T) {
+	user := &entities.User{CmdrName: "Iron Ladle", AltCmdrNames: []string{"Zweiter Löffel"}}
+	cases := []struct {
+		header string
+		ok     bool
+	}{
+		{"", true},
+		{"Iron%20Ladle", true},
+		{"iron%20ladle", true},
+		{"Zweiter%20L%C3%B6ffel", true},
+		{"Someone%20Else", false},
+		// Not percent-encoded: taken as it is.
+		{"Iron Ladle", true},
+		{"%zz", false},
+	}
+	for _, tc := range cases {
+		ctx := desktopContext(http.MethodPut, "/carrier/connector/seen", "")
+		if tc.header != "" {
+			ctx.Request.Header.Set(JournalCommanderHeader, tc.header)
+		}
+		err := RequireOwnCommander(ctx, user)
+		if tc.ok && err != nil {
+			t.Fatalf("header %q: refused, want accepted", tc.header)
+		}
+		if !tc.ok && err != ErrOtherCommander {
+			t.Fatalf("header %q: got %v, want ErrOtherCommander", tc.header, err)
+		}
+	}
+}

@@ -38,6 +38,7 @@ var (
 	ErrInvalidRedirectUrl      = errors.New(1018, *ErrPackageAuth, 400, "", "Invalid redirect url")
 	ErrInvalidFido2Ceremony    = errors.New(1019, *ErrPackageAuth, 400, "", "Invalid FIDO2 ceremony")
 	ErrInvalidSquadronRank     = errors.New(1020, *ErrPackageAuth, 400, "", "Invalid squadron rank")
+	ErrInvalidAltCmdrNames     = errors.New(1021, *ErrPackageAuth, 400, "", "Invalid other commander names")
 
 	ErrInvalidSigningMethod = errors.New(1901, *ErrPackageAuth, 500, "", "Invalid signing method")
 
@@ -69,6 +70,8 @@ var (
 	ErrUserOtpWrong                     = errors.New(4003, *ErrPackageAuth, 403, "", "User otp wrong")
 	ErrInvalidCredentials               = errors.NewWithInternalMessage(4004, *ErrPackageAuth, 403, "", "Invalid credentials", "In sentry additional error above might be attached")
 	ErrUserNotFoundOrInvalidCredentials = errors.NewWithInternalMessage(4005, *ErrPackageAuth, 404, "", "User not found or invalid credentials", "In sentry see above error for more details.")
+	// The desktop app read a journal of a commander that is none of the account's.
+	ErrOtherCommander = errors.New(4007, *ErrPackageAuth, 403, "", "Commander is not on this account")
 
 	ErrServer                          = errors.New(5001, *ErrPackageAuth, 500, "", "Internal server error")
 	ErrQuickloginTokenRequestFailed    = errors.NewWithInternalMessage(5002, *ErrPackageAuth, 400, "", "Could not request quicklogin token", "In sentry see above error for more details.")

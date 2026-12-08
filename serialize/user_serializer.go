@@ -24,6 +24,7 @@ func (s *UserSerializer) Serialize(user entities.User) interface{} {
 		"email":            user.Email,
 		"nickname":         user.Nickname,
 		"cmdrName":         user.CmdrName,
+		"altCmdrNames":     user.AltCmdrNameList(),
 		"isActivated":      user.IsActivated,
 		"isTotpJustActive": user.OtpActive && !user.OtpVerified,
 		"hasTotp":          user.HasTwoFactor(),

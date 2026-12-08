@@ -66,11 +66,15 @@ type saleDto struct {
 	SellPrice int64  `json:"sellPrice" binding:"min=0"`
 }
 
-// connectorUser signs in the desktop app and counts the upload against its limit, shared with
-// the carrier connector.
+// connectorUser signs in the desktop app, checks that the journal is one of the user's
+// commanders and counts the upload against its limit, shared with the carrier connector.
 func connectorUser(c *gin.Context) (*entities.User, bool) {
 	user, session, err := auth.RequireDesktopAuth(c)
 	if err != nil {
+		errors.ReturnWithError(c, err)
+		return nil, false
+	}
+	if err := auth.RequireOwnCommander(c, user); err != nil {
 		errors.ReturnWithError(c, err)
 		return nil, false
 	}

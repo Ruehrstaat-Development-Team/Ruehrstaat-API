@@ -386,13 +386,19 @@ func writeCarrierTx(c *gin.Context, id uuid.UUID, change func(tx *gorm.DB, cr *e
 }
 
 // connectorCarrier loads the carrier a connector write targets and checks that the caller may
-// write it. On failure the error response is already written.
+// write it, from the journal of one of their commanders. On failure the error response is
+// already written.
 func connectorCarrier(c *gin.Context, marketID string) (*entities.Carrier, bool) {
 	user := c.MustGet("user").(*entities.User)
 	desktop := desktopSessionFrom(c)
 	var token *entities.ApiToken
 	if value, exists := c.Get("token"); exists {
 		token, _ = value.(*entities.ApiToken)
+	}
+
+	if err := auth.RequireOwnCommander(c, user); err != nil {
+		errors.ReturnWithError(c, err)
+		return nil, false
 	}
 
 	limitKey := "user:" + user.ID.String()

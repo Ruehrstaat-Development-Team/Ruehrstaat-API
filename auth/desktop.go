@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"ruehrstaat-backend/cache"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
@@ -120,6 +121,25 @@ func RequireDesktopAuth(ctx *gin.Context) (*entities.User, *entities.RefreshToke
 	}
 
 	return user, session, nil
+}
+
+// JournalCommanderHeader names the commander whose journal a connector upload comes from,
+// percent-encoded. The desktop app sends it with every upload.
+const JournalCommanderHeader = "X-RST-Commander"
+
+// RequireOwnCommander refuses an upload from the journal of a commander that is none of the
+// user's (User.HasCommander). Uploads without the header pass: desktop apps from before it and
+// API tokens don't send it, and a journal may not have named its commander yet.
+func RequireOwnCommander(ctx *gin.Context, user *entities.User) *errors.RstError {
+	raw := ctx.GetHeader(JournalCommanderHeader)
+	name, err := url.PathUnescape(raw)
+	if err != nil {
+		name = raw
+	}
+	if strings.TrimSpace(name) == "" || user.HasCommander(name) {
+		return nil
+	}
+	return ErrOtherCommander
 }
 
 func isActiveDesktopSession(session *entities.RefreshToken, now time.Time) bool {

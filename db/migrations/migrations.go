@@ -43,6 +43,7 @@ var migrations = []Migration{
 	migrationLogistics,
 	migrationLogisticsSales,
 	migrationCommunityGoals,
+	migrationUserAltCmdrNames,
 }
 
 type runtimeSchemaRequirement struct {

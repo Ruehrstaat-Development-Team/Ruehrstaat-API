@@ -99,10 +99,11 @@ func getDesktopUser(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"id":         user.ID,
-		"nickname":   user.Nickname,
-		"cmdrName":   user.CmdrName,
-		"deviceName": session.DeviceName,
+		"id":           user.ID,
+		"nickname":     user.Nickname,
+		"cmdrName":     user.CmdrName,
+		"altCmdrNames": user.AltCmdrNameList(),
+		"deviceName":   session.DeviceName,
 	})
 }
 

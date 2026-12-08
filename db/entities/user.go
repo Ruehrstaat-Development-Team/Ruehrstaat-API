@@ -1,7 +1,9 @@
 package entities
 
 import (
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"ruehrstaat-backend/util"
 
@@ -53,6 +55,10 @@ type User struct {
 	IsAdmin  bool      `gorm:"type:boolean;default:false;index"`
 	// Editors write information documents and moderate the gallery, like admins, without the other admin rights.
 	IsEditor bool `gorm:"type:boolean;not null;default:false;index"`
+
+	// The user's other Elite accounts: squadron members play several to run more carriers. The
+	// desktop app uploads the journals of these commanders as well as CmdrName's.
+	AltCmdrNames pq.StringArray `gorm:"type:text[];not null;default:ARRAY[]::text[]"`
 
 	Locale string `gorm:"type:varchar(2);default:en"`
 
@@ -116,6 +122,69 @@ func (u *User) IsStaff() bool {
 // CanSeeMembersContent reports whether the user may read content meant for squadron members.
 func (u *User) CanSeeMembersContent() bool {
 	return u.IsSquadronMember || u.IsStaff()
+}
+
+// MaxAltCmdrNames is how many other Elite accounts a user may list.
+const MaxAltCmdrNames = 10
+
+// trimCommander drops the spaces around a commander name and the game's "CMDR" title in front.
+func trimCommander(name string) string {
+	name = strings.TrimSpace(name)
+	if len(name) > 5 && strings.EqualFold(name[:5], "cmdr ") {
+		name = strings.TrimSpace(name[5:])
+	}
+	return name
+}
+
+// commanderKey is how commander names compare: Elite treats them case-insensitively.
+func commanderKey(name string) string {
+	return strings.ToLower(trimCommander(name))
+}
+
+// HasCommander reports whether name, as the game's journal writes it, is one of the user's
+// commanders: the main one or one of the others.
+func (u *User) HasCommander(name string) bool {
+	key := commanderKey(name)
+	if key == "" {
+		return false
+	}
+	if commanderKey(u.CmdrName) == key {
+		return true
+	}
+	for _, alt := range u.AltCmdrNames {
+		if commanderKey(alt) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// AltCmdrNameList returns the other commanders, never nil, for JSON.
+func (u *User) AltCmdrNameList() []string {
+	if u.AltCmdrNames == nil {
+		return []string{}
+	}
+	return u.AltCmdrNames
+}
+
+// CleanAltCmdrNames trims the names and drops empty ones, repeats and the main commander. ok
+// is false when a name is longer than 64 characters or more than MaxAltCmdrNames remain.
+func CleanAltCmdrNames(main string, names []string) (clean []string, ok bool) {
+	clean = []string{}
+	seen := map[string]bool{commanderKey(main): true}
+	for _, name := range names {
+		name = trimCommander(name)
+		key := strings.ToLower(name)
+		if key == "" || seen[key] {
+			continue
+		}
+		if utf8.RuneCountInString(name) > 64 {
+			return nil, false
+		}
+		seen[key] = true
+		clean = append(clean, name)
+	}
+	return clean, len(clean) <= MaxAltCmdrNames
 }
 
 // Whether the user has two factor authentication enabled and verified.
