@@ -25,7 +25,7 @@ import (
 
 const outcomeUntracked = "untracked"
 
-var cargoStatsColumns = []string{"CargoSpace", "CargoUsed", "CargoSince", "ServicesSpace", "ShipPacksSpace", "ModulePacksSpace", "CargoReserved"}
+var cargoStatsColumns = []string{"CargoSpace", "CargoUsed", "CargoChange", "CargoSince", "ServicesSpace", "ShipPacksSpace", "ModulePacksSpace", "CargoReserved"}
 
 // cargoBase is when a commodity's count was last set: its own count or the whole hold's.
 func cargoBase(cr *entities.Carrier, row *entities.CarrierCargo) *time.Time {
@@ -73,6 +73,21 @@ func moveCargo(tx *gorm.DB, cr *entities.Carrier, at time.Time, name string, del
 		row.ChangedAt = at
 	}
 	return outcomeChanged, tx.Model(row).Select("Count", "ChangedAt", "UpdatedAt").Updates(row).Error
+}
+
+// changeStored follows what the carrier stores through a trade or transfer of delta tonnes
+// after the owner's last CarrierStats, so its free space stays current until the next one. It
+// reports whether CargoChange moved; the carrier must be locked.
+func changeStored(cr *entities.Carrier, at time.Time, delta int64) bool {
+	if cr.CargoSince == nil || !at.After(*cr.CargoSince) || delta == 0 {
+		return false
+	}
+	change := max(cr.CargoChange+int(delta), -cr.CargoUsed)
+	if change == cr.CargoChange {
+		return false
+	}
+	cr.CargoChange = change
+	return true
 }
 
 // floorCargo raises counts to what the market lists for sale at journal time at: a carrier
@@ -140,6 +155,7 @@ func carrierCargoTransfer(c *gin.Context) {
 	at := journalTime(dto.Timestamp, time.Now(), maxClockSkew)
 	outcome := outcomeUnchanged
 	ok = writeCarrierTx(c, cr.ID, func(tx *gorm.DB, cr *entities.Carrier) ([]string, error) {
+		stored := false
 		for _, t := range dto.Transfers {
 			delta := t.Count
 			if t.Direction == "toship" {
@@ -152,8 +168,9 @@ func carrierCargoTransfer(c *gin.Context) {
 			if result == outcomeChanged || outcome == outcomeUnchanged {
 				outcome = result
 			}
+			stored = changeStored(cr, at, delta) || stored
 		}
-		return nil, nil
+		return columnsIf(stored, []string{"CargoChange"}), nil
 	})
 	if ok {
 		if outcome == outcomeChanged {

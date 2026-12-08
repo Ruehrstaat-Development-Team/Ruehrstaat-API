@@ -62,6 +62,9 @@ type Carrier struct {
 	ShipPacksSpace   *int
 	ModulePacksSpace *int
 	CargoReserved    *int
+	// Tonnes that trades and transfers reported since CargoSince stored (or took out, below 0);
+	// the next CarrierStats starts it at 0 again. CargoUsed + CargoChange is the hold now.
+	CargoChange int `gorm:"type:integer;not null;default:0"`
 	// When the owner last counted the whole hold (CarrierCargo). Journal changes from before
 	// then are in the count already; without a count the hold isn't tracked.
 	CargoCountedAt *time.Time

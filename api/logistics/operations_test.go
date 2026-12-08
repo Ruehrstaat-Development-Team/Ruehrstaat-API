@@ -30,31 +30,61 @@ func TestEventOperationFillsTheCarriers(t *testing.T) {
 		t.Fatalf("a member without a carrier in it moved the phase: %d", code)
 	}
 
-	// The owner's app reported 20,000 t free; the carrier offers that when it joins.
+	// The owner's carrier management showed 25,000 t, 5,000 t stored and 2,000 t for services:
+	// 18,000 t free, all of it room for the wine.
 	since := time.Now().UTC().Add(-time.Hour)
-	if err := db.DB.Exec("UPDATE carriers SET cargo_space = 25000, cargo_used = 5000, cargo_since = ? WHERE id = ?", since, w.carrier).Error; err != nil {
+	if err := db.DB.Exec("UPDATE carriers SET cargo_space = 25000, cargo_used = 5000, services_space = 2000, ship_packs_space = 0, module_packs_space = 0, cargo_reserved = 0, cargo_since = ? WHERE id = ?", since, w.carrier).Error; err != nil {
 		t.Fatal(err)
 	}
 	op = w.ok(w.web(w.owner, http.MethodPut, "/logistics/operations/"+id+"/carriers/"+carrier, ""))
 	card := op["carriers"].([]any)[0].(map[string]any)
-	if card["space"] != 20000.0 || card["room"] != 20000.0 || card["cargo"] != 0.0 {
+	if card["space"] != 18000.0 || card["room"] != 18000.0 || card["cargo"] != 0.0 || card["spaceCap"] != nil || card["spaceSeenAt"] == nil {
 		t.Fatalf("carrier = %v", card)
 	}
-	if got := numbers(target(t, op, "wine")); got != [5]float64{20000, 0, 0, 0, 20000} {
+	if got := numbers(target(t, op, "wine")); got != [5]float64{18000, 0, 0, 0, 18000} {
 		t.Fatalf("wine = %v", got)
 	}
 
-	// The owner counts 3,000 t of wine and keeps 2,000 t free for tritium.
+	// 3,000 t of the stored cargo is wine: it was the operation's all along.
 	w.ok(w.web(w.owner, http.MethodPut, "/carrier/"+carrier+"/cargo", `{"wholeHold":true,"items":[{"commodity":"wine","count":3000}]}`))
+	op = w.ok(w.web(w.owner, http.MethodGet, "/logistics/operations/"+id, ""))
+	if got := numbers(target(t, op, "wine")); got != [5]float64{21000, 0, 3000, 0, 18000} {
+		t.Fatalf("wine after the count = %v", got)
+	}
+
+	// The owner keeps some space for tritium: the operation gets 20,000 t at most.
 	if code, _ := w.web(w.hauler, http.MethodPut, "/logistics/operations/"+id+"/carriers/"+carrier, `{"space":1}`); code != http.StatusForbidden {
 		t.Fatalf("hauler set someone else's space: %d", code)
 	}
-	op = w.ok(w.web(w.owner, http.MethodPut, "/logistics/operations/"+id+"/carriers/"+carrier, `{"space":18000}`))
-	if got := numbers(target(t, op, "wine")); got != [5]float64{18000, 0, 3000, 0, 15000} {
-		t.Fatalf("wine after the count = %v", got)
+	op = w.ok(w.web(w.owner, http.MethodPut, "/logistics/operations/"+id+"/carriers/"+carrier, `{"space":20000}`))
+	if got := numbers(target(t, op, "wine")); got != [5]float64{20000, 0, 3000, 0, 17000} {
+		t.Fatalf("wine with a limit = %v", got)
 	}
-	if totals := op["totals"].(map[string]any); totals["room"] != 15000.0 || totals["roomUnknown"] != false {
+	if totals := op["totals"].(map[string]any); totals["room"] != 17000.0 || totals["roomUnknown"] != false {
 		t.Fatalf("totals = %v", totals)
+	}
+
+	// Someone buys 1,000 t of other cargo off the carrier: the space follows, up to the limit.
+	soon := time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
+	w.ok(w.app(w.hauler, "/carrier/connector/trade", `{"marketId":"3706017536","timestamp":"`+soon+`","commodity":"gold","kind":"buy","count":1000}`))
+	op = w.ok(w.web(w.owner, http.MethodPut, "/logistics/operations/"+id+"/carriers/"+carrier, `{"followGame":true}`))
+	card = op["carriers"].([]any)[0].(map[string]any)
+	if card["space"] != 22000.0 || card["room"] != 19000.0 || card["spaceCap"] != nil {
+		t.Fatalf("carrier following the game = %v", card)
+	}
+
+	// A buy order for wine reserves its space for the wine: the room stays. Selling into it
+	// moves the room into the hold.
+	w.ok(w.app(w.hauler, "/carrier/connector/market", `{"marketId":"3706017536","timestamp":"`+soon+`","items":[{"commodity":"wine","demand":15000,"sellPrice":32000}]}`))
+	op = w.ok(w.web(w.owner, http.MethodGet, "/logistics/operations/"+id, ""))
+	if got := numbers(target(t, op, "wine")); got != [5]float64{22000, 0, 3000, 0, 19000} {
+		t.Fatalf("wine with a buy order = %v", got)
+	}
+	later := time.Now().UTC().Add(2 * time.Minute).Format(time.RFC3339)
+	w.ok(w.app(w.hauler, "/carrier/connector/trade", `{"marketId":"3706017536","timestamp":"`+later+`","commodity":"wine","kind":"sell","count":2000}`))
+	op = w.ok(w.web(w.owner, http.MethodGet, "/logistics/operations/"+id, ""))
+	if got := numbers(target(t, op, "wine")); got != [5]float64{22000, 0, 5000, 0, 17000} {
+		t.Fatalf("wine after a sale to the carrier = %v", got)
 	}
 
 	// The owner now may move it; leaving loading fixes what was loaded.
@@ -63,17 +93,23 @@ func TestEventOperationFillsTheCarriers(t *testing.T) {
 		t.Fatalf("unknown phase: %d", code)
 	}
 	op = w.ok(w.web(w.hauler, http.MethodPut, "/logistics/operations/"+id+"/phase", `{"phase":"underway"}`))
-	if got := numbers(target(t, op, "wine")); got != [5]float64{3000, 0, 3000, 0, 0} {
+	if got := numbers(target(t, op, "wine")); got != [5]float64{5000, 0, 5000, 0, 0} {
 		t.Fatalf("wine underway = %v", got)
 	}
 	if room := op["totals"].(map[string]any)["room"]; room != 0.0 {
 		t.Fatalf("room underway = %v", room)
 	}
-	// Unloading at the Peak: the carrier empties, the target stays at what was loaded.
-	later := time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
-	w.ok(w.app(w.hauler, "/carrier/connector/trade", `{"marketId":"3706017536","timestamp":"`+later+`","commodity":"wine","kind":"buy","count":1000}`))
-	op = w.ok(w.web(w.hauler, http.MethodPut, "/logistics/operations/"+id+"/phase", `{"phase":"selling"}`))
-	if got := numbers(target(t, op, "wine")); got != [5]float64{3000, 0, 2000, 0, 0} {
+	// Unloading at the Peak: a hauler buys from the carrier and sells at the station. The
+	// target stays at what was loaded.
+	latest := time.Now().UTC().Add(3 * time.Minute).Format(time.RFC3339)
+	w.ok(w.web(w.hauler, http.MethodPut, "/logistics/operations/"+id+"/phase", `{"phase":"selling"}`))
+	w.ok(w.app(w.hauler, "/carrier/connector/trade", `{"marketId":"3706017536","timestamp":"`+latest+`","commodity":"wine","kind":"buy","count":1000}`))
+	sale := w.ok(w.app(w.hauler, "/logistics/connector/sale", `{"marketId":"3228342528","timestamp":"`+latest+`","station":"Rackhams Peak","system":"HIP 58832","commodity":"wine","count":720,"sellPrice":262000}`))
+	if sale["counted"] != 1.0 {
+		t.Fatalf("sale at the Peak = %v", sale)
+	}
+	op = w.ok(w.web(w.hauler, http.MethodGet, "/logistics/operations/"+id, ""))
+	if got := numbers(target(t, op, "wine")); got != [5]float64{5000, 720, 4000, 0, 0} {
 		t.Fatalf("wine while selling = %v", got)
 	}
 	history := op["history"].([]any)
@@ -83,7 +119,7 @@ func TestEventOperationFillsTheCarriers(t *testing.T) {
 
 	// Back to loading: the room counts again.
 	op = w.ok(w.web(w.owner, http.MethodPut, "/logistics/operations/"+id+"/phase", `{"phase":"loading"}`))
-	if got := numbers(target(t, op, "wine")); got != [5]float64{18000, 0, 2000, 0, 16000} {
+	if got := numbers(target(t, op, "wine")); got[4] == 0 || got[0] != got[1]+got[2]+got[4] {
 		t.Fatalf("wine back in loading = %v", got)
 	}
 

@@ -33,6 +33,7 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	// Desktop app: any signed-in commander reports what their journal shows.
 	group.PUT("/connector/depot", connectorDepot)
 	group.PUT("/connector/cargo", connectorCargo)
+	group.PUT("/connector/sale", connectorSale)
 
 	// The paths desktop apps from before the rename still use.
 	old := api.Group("/colonisation")

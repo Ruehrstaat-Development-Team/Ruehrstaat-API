@@ -98,6 +98,18 @@ func (t OperationType) FirstPhase() OperationPhase {
 	return PhasePlanning
 }
 
+// SellingTypes are the operations whose participants' sales at the destination count as
+// delivered: not colonisation (the site counts what is handed in) and not supply (nothing is).
+var SellingTypes = []OperationType{OperationEvent, OperationCommunityGoal, OperationTrade, OperationMining}
+
+// SellingPhases are when sales at the destination count: from loading (a goal may take
+// deliveries straight away) until the operation is done.
+var SellingPhases = []OperationPhase{PhaseLoading, PhaseUnderway, PhaseSelling}
+
+func (t OperationType) Sells() bool {
+	return slices.Contains(SellingTypes, t)
+}
+
 // Loads reports whether the phase still takes cargo on: targets of "as much as possible" only
 // count the carriers' room until then.
 func (p OperationPhase) Loads() bool {
@@ -129,6 +141,9 @@ type LogisticsOperation struct {
 	SourceSystem  string `gorm:"type:varchar(128);not null;default:''"`
 	SourceStation string `gorm:"type:varchar(128);not null;default:''"`
 	SiteMarketID  *int64 `gorm:"index"`
+	// The destination station's market, from the first participant's sale there that matched
+	// it by name; later sales match by this.
+	DestinationMarketID *int64 `gorm:"index"`
 	// When the event runs (a holiday, a goal's deadline); both optional.
 	WindowStart *time.Time
 	WindowEnd   *time.Time
@@ -140,6 +155,23 @@ type LogisticsOperation struct {
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
+
+// LogisticsSale is a participant's sale of one of an operation's commodities at its
+// destination, as their desktop app reported it. Sales anywhere else aren't stored.
+type LogisticsSale struct {
+	ID          uuid.UUID `gorm:"type:uuid;primaryKey"`
+	OperationID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_logistics_sale_once,priority:1"`
+	UserID      uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_logistics_sale_once,priority:2"`
+	MarketID    int64     `gorm:"not null;uniqueIndex:idx_logistics_sale_once,priority:3"`
+	Commodity   string    `gorm:"type:varchar(64);not null;uniqueIndex:idx_logistics_sale_once,priority:4"`
+	// Journal time of the sale; with the rest of the key it keeps a resent sale from counting twice.
+	SoldAt    time.Time `gorm:"not null;uniqueIndex:idx_logistics_sale_once,priority:5"`
+	Count     int64     `gorm:"not null"`
+	Price     int64     `gorm:"not null"` // credits per tonne
+	CreatedAt time.Time
+}
+
+func (LogisticsSale) TableName() string { return "logistics_sales" }
 
 // PhaseChange is one step of an operation, for its phase track.
 type PhaseChange struct {

@@ -36,7 +36,7 @@ func newConnectorTest(t *testing.T) *connectorTest {
 		current_location TEXT NOT NULL, location_history TEXT NOT NULL DEFAULT '{}', location_since DATETIME,
 		service_names TEXT NOT NULL DEFAULT '{}', services_since DATETIME,
 		market_orders TEXT, market_since DATETIME, market_updated DATETIME, cargo_since DATETIME,
-		services_space INTEGER, ship_packs_space INTEGER, module_packs_space INTEGER, cargo_reserved INTEGER, cargo_counted_at DATETIME,
+		services_space INTEGER, ship_packs_space INTEGER, module_packs_space INTEGER, cargo_reserved INTEGER, cargo_change INTEGER NOT NULL DEFAULT 0, cargo_counted_at DATETIME,
 		docking_access TEXT NOT NULL DEFAULT 'all', allow_notorious BOOLEAN NOT NULL DEFAULT false,
 		fuel_level INTEGER NOT NULL DEFAULT 0, fuel_since DATETIME, tritium_reserve BOOLEAN NOT NULL DEFAULT false, finance_since DATETIME, cargo_space INTEGER NOT NULL DEFAULT 0, cargo_used INTEGER NOT NULL DEFAULT 0,
 		balance INTEGER NOT NULL DEFAULT 0, reserve_balance INTEGER NOT NULL DEFAULT 0, available_balance INTEGER NOT NULL DEFAULT 0,

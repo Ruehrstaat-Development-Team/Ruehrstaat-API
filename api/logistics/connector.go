@@ -11,9 +11,11 @@ import (
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/services/commodity"
+	"ruehrstaat-backend/services/galaxy"
 	"ruehrstaat-backend/services/logistics"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -51,6 +53,17 @@ type cargoDto struct {
 	Timestamp *time.Time `json:"timestamp" binding:"required"`
 	// The ship's whole hold without mission cargo; an empty list is an empty hold.
 	Items []cargoItemDto `json:"items" binding:"max=500,dive"`
+}
+
+type saleDto struct {
+	Timestamp *time.Time `json:"timestamp" binding:"required"`
+	MarketID  string     `json:"marketId" binding:"required,max=20"`
+	// From the Docked event before it; empty when the app didn't see one.
+	Station   string `json:"station" binding:"max=128"`
+	System    string `json:"system" binding:"max=128"`
+	Commodity string `json:"commodity" binding:"required,max=64"`
+	Count     int64  `json:"count" binding:"required,min=1,max=100000"`
+	SellPrice int64  `json:"sellPrice" binding:"min=0"`
 }
 
 // connectorUser signs in the desktop app and counts the upload against its limit, shared with
@@ -217,4 +230,85 @@ func finishOperations(tx *gorm.DB, marketID int64) error {
 		}
 	}
 	return nil
+}
+
+// PUT /logistics/connector/sale: the commander sold at a station's commodity market
+// (MarketSell). The app sends every such sale; it is kept only where it is a sale at the
+// destination of a running operation the commander takes part in, once for each, and dropped
+// unstored everywhere else. A destination is matched by its market once a sale there showed
+// it, before that by station and system name, which then pins the market.
+func connectorSale(c *gin.Context) {
+	user, ok := connectorUser(c)
+	if !ok {
+		return
+	}
+	dto := saleDto{}
+	if !bindJSON(c, &dto) {
+		return
+	}
+	marketID, ok := parseMarketID(dto.MarketID)
+	if !ok {
+		errors.ReturnWithError(c, logistics.ErrInvalidID)
+		return
+	}
+	symbol := commodity.Symbol(dto.Commodity)
+	at := journalTime(dto.Timestamp, time.Now())
+
+	var counted []uuid.UUID
+	err := db.DB.Transaction(func(tx *gorm.DB) error {
+		// A carrier's market is nobody's destination: trades there move the carrier's cargo.
+		var carriers int64
+		if err := tx.Model(&entities.Carrier{}).Where("market_id = ?", formatMarketID(marketID)).Count(&carriers).Error; err != nil {
+			return err
+		}
+		if carriers > 0 {
+			return nil
+		}
+		var candidates []entities.LogisticsOperation
+		err := tx.Model(&entities.LogisticsOperation{}).
+			Joins("JOIN logistics_participants p ON p.operation_id = logistics_operations.id AND p.user_id = ? AND p.joined_at <= ?", user.ID, at).
+			Joins("JOIN logistics_operation_targets t ON t.operation_id = logistics_operations.id AND t.commodity = ?", symbol).
+			Where("logistics_operations.status = ? AND logistics_operations.type IN ? AND logistics_operations.phase IN ?", entities.OperationActive, entities.SellingTypes, entities.SellingPhases).
+			Where("(logistics_operations.destination_market_id = ? OR logistics_operations.destination_market_id IS NULL)", marketID).
+			Find(&candidates).Error
+		if err != nil {
+			return err
+		}
+		for _, op := range candidates {
+			if op.DestinationMarketID == nil {
+				if !namedDestination(op, dto.Station, dto.System) {
+					continue
+				}
+				pinned := tx.Model(&entities.LogisticsOperation{}).Where("id = ? AND destination_market_id IS NULL", op.ID).Update("destination_market_id", marketID)
+				if pinned.Error != nil {
+					return pinned.Error
+				}
+			}
+			sale := entities.LogisticsSale{
+				ID: uuid.New(), OperationID: op.ID, UserID: user.ID, MarketID: marketID, Commodity: symbol, SoldAt: at, Count: dto.Count, Price: dto.SellPrice,
+			}
+			created := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&sale)
+			if created.Error != nil {
+				return created.Error
+			}
+			if created.RowsAffected > 0 {
+				counted = append(counted, op.ID)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		internal(c, err)
+		return
+	}
+	if len(counted) > 0 {
+		logistics.Notify(c.Request.Context(), counted...)
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "counted": len(counted)})
+}
+
+// namedDestination reports whether a station is an operation's destination by its name, for
+// an operation whose destination market isn't known yet.
+func namedDestination(op entities.LogisticsOperation, station, system string) bool {
+	return galaxy.SameName(op.Station, station) && (op.System == "" || galaxy.SameName(op.System, system))
 }

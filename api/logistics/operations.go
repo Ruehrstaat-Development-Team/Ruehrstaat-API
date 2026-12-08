@@ -13,6 +13,7 @@ import (
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/services/commodity"
+	"ruehrstaat-backend/services/galaxy"
 	"ruehrstaat-backend/services/logistics"
 
 	"github.com/gin-gonic/gin"
@@ -71,9 +72,11 @@ type phaseBody struct {
 }
 
 type carrierBody struct {
-	// Tonnes of the hold for the operation; left out, a new carrier offers its free space
-	// and a joined one keeps its space.
+	// A limit in tonnes on the space the carrier gives the operation, which otherwise follows
+	// its free space in the game. Left out, a joined carrier keeps its limit.
 	Space *int64 `json:"space" binding:"omitempty,min=0,max=100000"`
+	// Drops the limit: the space follows the game again.
+	FollowGame bool `json:"followGame"`
 }
 
 type operationSummary struct {
@@ -369,6 +372,7 @@ func updateOperation(c *gin.Context) {
 			}
 			op.Name = name
 		}
+		station, system := op.Station, op.System
 		for _, field := range []struct{ to, from *string }{
 			{&op.System, body.System}, {&op.Station, body.Station}, {&op.SourceSystem, body.SourceSystem},
 			{&op.SourceStation, body.SourceStation}, {&op.Notes, body.Notes},
@@ -376,6 +380,10 @@ func updateOperation(c *gin.Context) {
 			if field.from != nil {
 				*field.to = strings.TrimSpace(*field.from)
 			}
+		}
+		// Another destination: its market is learnt again from the next sale there.
+		if !galaxy.SameName(station, op.Station) || !galaxy.SameName(system, op.System) {
+			op.DestinationMarketID = nil
 		}
 		if body.Window != nil {
 			start, end, err := parseWindow(body.Window)
@@ -425,7 +433,7 @@ func updateOperation(c *gin.Context) {
 				}
 			}
 		}
-		return tx.Model(op).Select("Name", "System", "Station", "SourceSystem", "SourceStation", "WindowStart", "WindowEnd", "Notes", "Status", "SiteMarketID", "UpdatedAt").Updates(op).Error
+		return tx.Model(op).Select("Name", "System", "Station", "SourceSystem", "SourceStation", "DestinationMarketID", "WindowStart", "WindowEnd", "Notes", "Status", "SiteMarketID", "UpdatedAt").Updates(op).Error
 	})
 	if txErr != nil {
 		internal(c, txErr)
@@ -549,7 +557,7 @@ func deleteOperation(c *gin.Context) {
 		return
 	}
 	if err := db.DB.Transaction(func(tx *gorm.DB) error {
-		for _, model := range []any{&entities.OperationTarget{}, &entities.OperationParticipant{}, &entities.OperationCarrier{}} {
+		for _, model := range []any{&entities.OperationTarget{}, &entities.OperationParticipant{}, &entities.OperationCarrier{}, &entities.LogisticsSale{}} {
 			if err := tx.Where("operation_id = ?", id).Delete(model).Error; err != nil {
 				return err
 			}
@@ -660,21 +668,15 @@ func changeCarrier(c *gin.Context, add bool) {
 		if err := tx.Model(&entities.OperationCarrier{}).Where("operation_id = ? AND carrier_id = ?", id, carrierID).Count(&joined).Error; err != nil {
 			return err
 		}
+		space := body.Space
+		if body.FollowGame {
+			space = nil
+		}
 		if joined > 0 {
-			if body.Space == nil {
+			if body.Space == nil && !body.FollowGame {
 				return nil
 			}
-			return tx.Model(&entities.OperationCarrier{}).Where("operation_id = ? AND carrier_id = ?", id, carrierID).Update("space", *body.Space).Error
-		}
-		space := body.Space
-		if space == nil {
-			commodities, err := operationCommodities(tx, op)
-			if err != nil {
-				return err
-			}
-			if space, err = logistics.FreeSpace(tx, cr, commodities); err != nil {
-				return err
-			}
+			return tx.Model(&entities.OperationCarrier{}).Where("operation_id = ? AND carrier_id = ?", id, carrierID).Update("space", space).Error
 		}
 		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&entities.OperationCarrier{
 			OperationID: id, CarrierID: carrierID, AddedByID: user.ID, AddedAt: time.Now(), Space: space,
@@ -686,31 +688,6 @@ func changeCarrier(c *gin.Context, add bool) {
 	}
 	logistics.Notify(c.Request.Context(), id)
 	respondOK(c, id, user)
-}
-
-// operationCommodities lists what an operation hauls.
-func operationCommodities(tx *gorm.DB, op *entities.LogisticsOperation) ([]string, error) {
-	var site *entities.ConstructionSite
-	if op.SiteMarketID != nil {
-		found := &entities.ConstructionSite{}
-		err := tx.Where("market_id = ?", *op.SiteMarketID).First(found).Error
-		switch {
-		case err == nil:
-			site = found
-		case err != gorm.ErrRecordNotFound:
-			return nil, err
-		}
-	}
-	var manual []entities.OperationTarget
-	if err := tx.Where("operation_id = ?", op.ID).Find(&manual).Error; err != nil {
-		return nil, err
-	}
-	targets := logistics.Targets(site, manual)
-	out := make([]string, 0, len(targets))
-	for _, t := range targets {
-		out = append(out, t.Commodity)
-	}
-	return out, nil
 }
 
 // GET /logistics/sites: construction sites commanders docked at with the app in the last 90

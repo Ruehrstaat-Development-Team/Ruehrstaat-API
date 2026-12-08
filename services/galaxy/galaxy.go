@@ -15,13 +15,13 @@ func InSystem(location, system string) bool {
 }
 
 // SameName compares station or system names as commanders type them and the journal writes
-// them: case, surrounding spaces and the kind of apostrophe don't matter ("Rackham’s Peak" is
-// "rackham's peak").
+// them: case, spacing and apostrophes don't matter ("Rackham’s Peak", "rackhams peak" and
+// "Rackham's Peak" are one station).
 func SameName(a, b string) bool {
 	return normalise(a) == normalise(b) && normalise(a) != ""
 }
 
 func normalise(name string) string {
-	name = strings.ToLower(strings.Join(strings.Fields(name), " "))
-	return strings.NewReplacer("’", "'", "‘", "'", "`", "'", "´", "'").Replace(name)
+	name = strings.NewReplacer("'", "", "’", "", "‘", "", "`", "", "´", "").Replace(name)
+	return strings.ToLower(strings.Join(strings.Fields(name), " "))
 }

@@ -51,6 +51,7 @@ func newWorld(t *testing.T) *world {
 			market_orders TEXT, market_since DATETIME, market_updated DATETIME, cargo_since DATETIME, cargo_counted_at DATETIME,
 			docking_access TEXT NOT NULL DEFAULT 'all', allow_notorious BOOLEAN NOT NULL DEFAULT false,
 			fuel_level INTEGER NOT NULL DEFAULT 0, cargo_space INTEGER NOT NULL DEFAULT 0, cargo_used INTEGER NOT NULL DEFAULT 0,
+			cargo_change INTEGER NOT NULL DEFAULT 0, services_space INTEGER, ship_packs_space INTEGER, module_packs_space INTEGER, cargo_reserved INTEGER,
 			balance INTEGER NOT NULL DEFAULT 0, reserve_balance INTEGER NOT NULL DEFAULT 0, available_balance INTEGER NOT NULL DEFAULT 0,
 			owner_id TEXT, category TEXT NOT NULL DEFAULT 'other')`,
 	} {
@@ -59,7 +60,7 @@ func newWorld(t *testing.T) *world {
 		}
 	}
 	if err := db.DB.AutoMigrate(&entities.ConstructionSite{}, &entities.LogisticsOperation{}, &entities.OperationTarget{},
-		&entities.OperationParticipant{}, &entities.OperationCarrier{}, &entities.CarrierCargo{}, &entities.CommanderCargo{}); err != nil {
+		&entities.OperationParticipant{}, &entities.OperationCarrier{}, &entities.CarrierCargo{}, &entities.CommanderCargo{}, &entities.LogisticsSale{}); err != nil {
 		t.Fatal(err)
 	}
 

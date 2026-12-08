@@ -329,7 +329,8 @@ func carrierTrade(c *gin.Context) {
 		}
 		var err error
 		cargoOutcome, err = moveCargo(tx, cr, at, dto.Commodity, delta)
-		return columnsIf(outcome == outcomeChanged, marketColumns), err
+		columns := columnsIf(outcome == outcomeChanged, marketColumns)
+		return append(columns, columnsIf(changeStored(cr, at, delta), []string{"CargoChange"})...), err
 	})
 	if ok {
 		if cargoOutcome == outcomeChanged {

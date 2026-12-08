@@ -56,6 +56,8 @@ type Totals struct {
 	Room *int64 `json:"room"`
 	// A carrier's space for the operation is unknown, so the room is larger than shown.
 	RoomUnknown bool `json:"roomUnknown"`
+	// Credits the participants' sales at the destination earned.
+	Credits int64 `json:"credits"`
 }
 
 type OperationRef struct {
@@ -85,6 +87,9 @@ type ParticipantView struct {
 	// Journal time of the commander's latest ship cargo; nil when their app never sent one.
 	CargoSeenAt     *time.Time     `json:"cargoSeenAt"`
 	OtherOperations []OperationRef `json:"otherOperations"`
+	// What their app reported selling at the destination: tonnes and credits.
+	Sold    int64 `json:"sold"`
+	Credits int64 `json:"credits"`
 }
 
 // JumpView is a carrier jump that is scheduled and hasn't departed yet.
@@ -129,11 +134,17 @@ type CarrierView struct {
 	// Its orders for the operation's commodities, as a commander's journal last showed them.
 	Orders       []OrderView `json:"orders"`
 	MarketSeenAt *time.Time  `json:"marketSeenAt"`
-	// Operation cargo on board (t), the space the owner gives the operation and what is left
-	// of it; Space and Room are nil while the space is unknown.
+	// Operation cargo on board (t), the space the operation has on the carrier and what is left
+	// of it. The space follows the game: the free space carrier management last showed, moved
+	// by the trades and transfers since, plus what the operation's buy orders reserve and its
+	// cargo. Space and Room are nil while the owner's app never reported the space.
 	Cargo int64  `json:"cargo"`
 	Space *int64 `json:"space"`
 	Room  *int64 `json:"room"`
+	// The owner's limit on the space, if any; the space is the smaller of the two.
+	SpaceCap *int64 `json:"spaceCap"`
+	// Journal time of the carrier management visit the space is counted from.
+	SpaceSeenAt *time.Time `json:"spaceSeenAt"`
 }
 
 type PhaseChangeView struct {
@@ -170,6 +181,8 @@ type OperationView struct {
 	Joined       bool `json:"joined"`
 	CanEdit      bool `json:"canEdit"`
 	CanMovePhase bool `json:"canMovePhase"`
+	// Whether a sale has shown the destination's market; until then sales match by name.
+	DestinationSeen bool `json:"destinationSeen"`
 }
 
 // Target is one commodity an operation hauls, from the site or from the list typed in.
@@ -208,8 +221,20 @@ func Load(tx *gorm.DB, op *entities.LogisticsOperation, viewer *entities.User) (
 	return &views[0], nil
 }
 
+// saleSum is what one participant sold of one commodity for an operation.
+type saleSum struct {
+	OperationID uuid.UUID
+	UserID      uuid.UUID
+	Commodity   string
+	Count       int64
+	Credits     int64
+}
+
 // carrierColumns are what an operation's page shows of a carrier.
-var carrierColumns = []string{"id", "name", "callsign", "owner_id", "cargo_counted_at", "current_location", "location_history", "location_since", "docking_access", "market_orders", "market_updated"}
+var carrierColumns = []string{
+	"id", "name", "callsign", "owner_id", "cargo_counted_at", "current_location", "location_history", "location_since", "docking_access", "market_orders", "market_updated",
+	"cargo_space", "cargo_used", "cargo_change", "cargo_since", "services_space", "ship_packs_space", "module_packs_space", "cargo_reserved",
+}
 
 // LoadMany builds several operations' pages with one query per table.
 func LoadMany(tx *gorm.DB, operations []entities.LogisticsOperation, viewer *entities.User) ([]OperationView, error) {
@@ -242,6 +267,11 @@ func loadMany(tx *gorm.DB, operations []entities.LogisticsOperation, viewer *ent
 		return nil, err
 	}
 	if err := tx.Where("operation_id IN ?", ids).Order("added_at").Find(&opCarriers).Error; err != nil {
+		return nil, err
+	}
+	var sales []saleSum
+	if err := tx.Model(&entities.LogisticsSale{}).Select("operation_id, user_id, commodity, SUM(count) AS count, SUM(count * price) AS credits").
+		Where("operation_id IN ?", ids).Group("operation_id, user_id, commodity").Scan(&sales).Error; err != nil {
 		return nil, err
 	}
 
@@ -387,6 +417,25 @@ func loadMany(tx *gorm.DB, operations []entities.LogisticsOperation, viewer *ent
 			v.Carriers = append(v.Carriers, cv)
 		}
 		v.CanMovePhase = CanMovePhase(viewer, &op, owners)
+		v.DestinationSeen = op.DestinationMarketID != nil
+
+		// Sales count for the types that sell; a type changed since keeps them stored.
+		sold := map[string]int64{}
+		type earned struct{ sold, credits int64 }
+		byUser := map[uuid.UUID]earned{}
+		if op.Type.Sells() {
+			for _, sale := range sales {
+				if sale.OperationID != op.ID {
+					continue
+				}
+				sold[sale.Commodity] += sale.Count
+				e := byUser[sale.UserID]
+				e.sold += sale.Count
+				e.credits += sale.Credits
+				byUser[sale.UserID] = e
+				v.Totals.Credits += sale.Credits
+			}
+		}
 
 		var hauling []entities.OperationParticipant
 		for _, part := range participants {
@@ -404,6 +453,7 @@ func loadMany(tx *gorm.DB, operations []entities.LogisticsOperation, viewer *ent
 				seen := sc.SeenAt
 				pv.CargoSeenAt = &seen
 			}
+			pv.Sold, pv.Credits = byUser[part.UserID].sold, byUser[part.UserID].credits
 			v.Participants = append(v.Participants, pv)
 			if viewer != nil && part.UserID == viewer.ID {
 				v.Joined = true
@@ -424,7 +474,7 @@ func loadMany(tx *gorm.DB, operations []entities.LogisticsOperation, viewer *ent
 		v.Targets = make([]TargetView, 0, len(targets))
 		for _, t := range targets {
 			tv := TargetView{
-				Commodity: t.Commodity, Name: t.Commodity, Required: t.Required, Fill: t.Fill, Delivered: t.Provided, Payment: t.Payment,
+				Commodity: t.Commodity, Name: t.Commodity, Required: t.Required, Fill: t.Fill, Delivered: t.Provided + sold[t.Commodity], Payment: t.Payment,
 				Carriers: []Holding{}, Ships: []Holding{},
 			}
 			if known, ok := commodity.Lookup(t.Commodity); ok {
@@ -532,31 +582,54 @@ func carrierView(c entities.Carrier, oc entities.OperationCarrier, cargo []entit
 			cv.Cargo += row.Count
 		}
 	}
-	if oc.Space != nil {
-		space := *oc.Space
-		room := max(0, space-cv.Cargo)
-		cv.Space, cv.Room = &space, &room
+	cv.SpaceCap, cv.SpaceSeenAt = oc.Space, c.CargoSince
+	var space *int64
+	if room := operationRoom(c, commodities); room != nil {
+		live := *room + cv.Cargo
+		if oc.Space != nil {
+			live = min(live, *oc.Space)
+		}
+		space = &live
+	} else if oc.Space != nil {
+		limit := *oc.Space
+		space = &limit
+	}
+	if space != nil {
+		room := max(0, *space-cv.Cargo)
+		cv.Space, cv.Room = space, &room
 	}
 	return cv
 }
 
-// FreeSpace is the room a carrier offers an operation when it joins: its free space from the
-// owner's carrier management plus the operation's cargo already on board. nil when the owner's
-// app never reported the space.
-func FreeSpace(tx *gorm.DB, carrier *entities.Carrier, commodities []string) (*int64, error) {
-	if carrier.CargoSince == nil || carrier.CargoSpace <= 0 {
-		return nil, nil
+// operationRoom is how much more of the operation's commodities a carrier can take now: the
+// space carrier management showed free at the owner's last visit, less what trades and
+// transfers stored since, plus the space the carrier's buy orders for those commodities
+// reserve for them. nil until the owner's app reported the space.
+func operationRoom(c entities.Carrier, commodities map[string]bool) *int64 {
+	if c.CargoSince == nil || c.CargoSpace <= 0 {
+		return nil
 	}
-	space := int64(max(0, carrier.CargoSpace-carrier.CargoUsed))
-	if len(commodities) > 0 {
-		var onBoard int64
-		if err := tx.Model(&entities.CarrierCargo{}).Where("carrier_id = ? AND commodity IN ?", carrier.ID, commodities).
-			Select("COALESCE(SUM(count), 0)").Scan(&onBoard).Error; err != nil {
-			return nil, err
+	used := int64(max(0, c.CargoUsed+c.CargoChange))
+	for _, part := range []*int{c.ServicesSpace, c.ShipPacksSpace, c.ModulePacksSpace} {
+		if part != nil {
+			used += int64(*part)
 		}
-		space += onBoard
 	}
-	return &space, nil
+	// Buy orders reserve space. Trades after the market was seen lower its orders, so they are
+	// current unless the owner changed them since; then the reserve from the visit counts.
+	var reserved, ours int64
+	for _, order := range c.MarketOrders {
+		reserved += order.Demand
+		if commodities[order.Commodity] {
+			ours += order.Demand
+		}
+	}
+	if c.CargoReserved != nil && (c.MarketUpdated == nil || c.MarketUpdated.Before(*c.CargoSince)) {
+		reserved = int64(*c.CargoReserved)
+		ours = min(ours, reserved)
+	}
+	room := max(0, int64(c.CargoSpace)-used-reserved) + ours
+	return &room
 }
 
 func byCount(a, b Holding) int {

@@ -117,7 +117,8 @@ func carrierStats(c *gin.Context) {
 			response["stats"] = outcomeOutdated
 		} else {
 			changed := int64(cr.CargoUsed) != dto.Cargo || int64(cr.CargoSpace) != dto.Capacity
-			cr.CargoUsed, cr.CargoSpace, cr.CargoSince = int(dto.Cargo), int(dto.Capacity), &at
+			// The game's figures replace the trades and transfers followed since the last ones.
+			cr.CargoUsed, cr.CargoChange, cr.CargoSpace, cr.CargoSince = int(dto.Cargo), 0, int(dto.Capacity), &at
 			for _, space := range []struct {
 				field **int
 				value *int64

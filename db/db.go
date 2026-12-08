@@ -80,6 +80,7 @@ func Initialize() error {
 			&entities.OperationTarget{},
 			&entities.OperationParticipant{},
 			&entities.OperationCarrier{},
+			&entities.LogisticsSale{},
 			&entities.CarrierCargo{},
 			&entities.CommanderCargo{},
 		)
