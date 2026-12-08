@@ -67,7 +67,7 @@ func TestCommunityGoals(t *testing.T) {
 	op := w.ok(w.web(w.hauler, http.MethodGet, "/logistics/operations/"+typed["id"].(string), ""))
 	goal, _ := op["goal"].(map[string]any)
 	hauler := op["participants"].([]any)[0].(map[string]any)
-	if goal == nil || goal["tierReached"] != "Tier 3" || hauler["goal"].(map[string]any)["contribution"] != 1033.0 {
+	if goal == nil || goal["tierReached"] != "Tier 3" || hauler["goal"].(map[string]any)["contribution"] != 1033.0 || op["windowEnd"] == nil {
 		t.Fatalf("linked op: goal = %v, hauler = %v", op["goal"], hauler)
 	}
 

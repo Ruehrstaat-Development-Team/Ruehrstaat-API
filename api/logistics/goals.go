@@ -131,7 +131,7 @@ func newerWins(table string, key []string, columns ...string) clause.OnConflict 
 }
 
 // linkGoal links the running community goal operations without a goal whose destination is the
-// goal's station by name, and returns them.
+// goal's station by name, and returns them. They take the goal's end unless they have one.
 func linkGoal(tx *gorm.DB, goal entities.CommunityGoal) ([]uuid.UUID, error) {
 	if goal.Station == "" || goal.Complete {
 		return nil, nil
@@ -147,7 +147,9 @@ func linkGoal(tx *gorm.DB, goal entities.CommunityGoal) ([]uuid.UUID, error) {
 		if !namedDestination(op, goal.Station, goal.System) {
 			continue
 		}
-		update := tx.Model(&entities.LogisticsOperation{}).Where("id = ? AND goal_id IS NULL", op.ID).Update("goal_id", goal.ID)
+		// The goal's end becomes the operation's, unless one was typed in.
+		update := tx.Model(&entities.LogisticsOperation{}).Where("id = ? AND goal_id IS NULL", op.ID).
+			Updates(map[string]any{"goal_id": goal.ID, "window_end": gorm.Expr("COALESCE(window_end, ?)", goal.Expiry)})
 		if update.Error != nil {
 			return nil, update.Error
 		}
