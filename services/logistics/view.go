@@ -376,7 +376,8 @@ func loadMany(tx *gorm.DB, operations []entities.LogisticsOperation, viewer *ent
 		}
 	}
 
-	shipCargo := map[uuid.UUID]entities.CommanderCargo{}
+	// Every ship of the participant's commanders: their main one and the other accounts'.
+	shipCargo := map[uuid.UUID]shipLoad{}
 	if len(participants) > 0 {
 		var rows []entities.CommanderCargo
 		participantIDs := make([]uuid.UUID, 0, len(participants))
@@ -387,7 +388,7 @@ func loadMany(tx *gorm.DB, operations []entities.LogisticsOperation, viewer *ent
 			return nil, err
 		}
 		for _, row := range rows {
-			shipCargo[row.UserID] = row
+			shipCargo[row.UserID] = shipCargo[row.UserID].add(row)
 		}
 	}
 
@@ -519,7 +520,7 @@ func loadMany(tx *gorm.DB, operations []entities.LogisticsOperation, viewer *ent
 				pv.UserRef = UserRef{ID: part.UserID}
 			}
 			if sc, ok := shipCargo[part.UserID]; ok {
-				seen := sc.SeenAt
+				seen := sc.seenAt
 				pv.CargoSeenAt = &seen
 			}
 			pv.Sold, pv.Credits = byUser[part.UserID].sold, byUser[part.UserID].credits
@@ -565,15 +566,13 @@ func loadMany(tx *gorm.DB, operations []entities.LogisticsOperation, viewer *ent
 				}
 			}
 			for _, part := range hauling {
-				for _, item := range shipCargo[part.UserID].Items {
-					if item.Commodity == t.Commodity && item.Count > 0 {
-						tv.InShips += item.Count
-						name := ""
-						if ref := users.ref(part.UserID); ref != nil {
-							name = ref.CmdrName
-						}
-						tv.Ships = append(tv.Ships, Holding{ID: part.UserID, Name: name, Count: item.Count})
+				if count := shipCargo[part.UserID].count(t.Commodity); count > 0 {
+					tv.InShips += count
+					name := ""
+					if ref := users.ref(part.UserID); ref != nil {
+						name = ref.CmdrName
 					}
+					tv.Ships = append(tv.Ships, Holding{ID: part.UserID, Name: name, Count: count})
 				}
 			}
 			have := tv.Delivered + tv.OnCarriers + tv.InShips
@@ -802,4 +801,31 @@ func otherOperations(tx *gorm.DB, participants []entities.OperationParticipant, 
 		}
 	}
 	return m, nil
+}
+
+// shipLoad is what a participant's ships carry together, one ship per commander they fly.
+type shipLoad struct {
+	ships  []entities.CommanderCargo
+	seenAt time.Time // the latest Cargo.json among them
+}
+
+func (l shipLoad) add(cargo entities.CommanderCargo) shipLoad {
+	l.ships = append(l.ships, cargo)
+	if cargo.SeenAt.After(l.seenAt) {
+		l.seenAt = cargo.SeenAt
+	}
+	return l
+}
+
+// count is how much of a commodity the ships hold together.
+func (l shipLoad) count(commodity string) int64 {
+	var total int64
+	for _, ship := range l.ships {
+		for _, item := range ship.Items {
+			if item.Commodity == commodity && item.Count > 0 {
+				total += item.Count
+			}
+		}
+	}
+	return total
 }

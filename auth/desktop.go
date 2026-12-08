@@ -127,16 +127,22 @@ func RequireDesktopAuth(ctx *gin.Context) (*entities.User, *entities.RefreshToke
 // percent-encoded. The desktop app sends it with every upload.
 const JournalCommanderHeader = "X-RST-Commander"
 
-// RequireOwnCommander refuses an upload from the journal of a commander that is none of the
-// user's (User.HasCommander). Uploads without the header pass: desktop apps from before it and
-// API tokens don't send it, and a journal may not have named its commander yet.
-func RequireOwnCommander(ctx *gin.Context, user *entities.User) *errors.RstError {
+// JournalCommander is the commander an upload's journal belongs to, "" when it names none.
+func JournalCommander(ctx *gin.Context) string {
 	raw := ctx.GetHeader(JournalCommanderHeader)
 	name, err := url.PathUnescape(raw)
 	if err != nil {
 		name = raw
 	}
-	if strings.TrimSpace(name) == "" || user.HasCommander(name) {
+	return strings.TrimSpace(name)
+}
+
+// RequireOwnCommander refuses an upload from the journal of a commander that is none of the
+// user's (User.HasCommander). Uploads without the header pass: desktop apps from before it and
+// API tokens don't send it, and a journal may not have named its commander yet.
+func RequireOwnCommander(ctx *gin.Context, user *entities.User) *errors.RstError {
+	name := JournalCommander(ctx)
+	if name == "" || user.HasCommander(name) {
 		return nil
 	}
 	return ErrOtherCommander

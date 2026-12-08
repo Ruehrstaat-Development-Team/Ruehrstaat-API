@@ -275,9 +275,12 @@ type CarrierCargo struct {
 
 func (CarrierCargo) TableName() string { return "carrier_cargo" }
 
-// CommanderCargo is a commander's ship cargo as their latest Cargo.json showed it.
+// CommanderCargo is a commander's ship cargo as their latest Cargo.json showed it. One account
+// may fly several commanders (User.AltCmdrNames), each with a ship of its own: Commander is the
+// journal's commander in lower case, empty for uploads that didn't name one.
 type CommanderCargo struct {
 	UserID    uuid.UUID  `gorm:"type:uuid;primaryKey"`
+	Commander string     `gorm:"type:varchar(255);primaryKey;not null"`
 	Items     CargoItems `gorm:"type:jsonb"`
 	SeenAt    time.Time  `gorm:"not null"` // journal time
 	UpdatedAt time.Time

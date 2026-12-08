@@ -2,8 +2,10 @@ package logistics
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -128,6 +130,17 @@ func (w *world) app(s session, path, body string) (int, map[string]any) {
 	return w.send(req)
 }
 
+// appAs sends a request from the desktop app reading the journal of this commander.
+func (w *world) appAs(s session, commander, path, body string) (int, map[string]any) {
+	w.t.Helper()
+	req := httptest.NewRequest(http.MethodPut, "https://api.example/v1"+path, strings.NewReader(body))
+	req.Header.Set("User-Agent", "RuehrstaatDesktop/test")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+s.desktop)
+	req.Header.Set("X-RST-Commander", url.PathEscape(commander))
+	return w.send(req)
+}
+
 func (w *world) send(req *http.Request) (int, map[string]any) {
 	rec := httptest.NewRecorder()
 	w.router.ServeHTTP(rec, req)
@@ -234,6 +247,20 @@ func TestColonisationOperationFromSiteToCompletion(t *testing.T) {
 	if project["joined"] != true || project["canEdit"] != false || len(project["participants"].([]any)) != 2 {
 		t.Fatalf("hauler's view = %v", project)
 	}
+
+	// The same account's commanders each fly a ship: a Cargo.json from one leaves the other's.
+	for _, step := range []struct {
+		count float64
+		want  float64
+	}{{30, 130}, {20, 120}} {
+		body := fmt.Sprintf(`{"timestamp":"%s","items":[{"commodity":"steel","count":%v}]}`, later, step.count)
+		w.ok(w.appAs(w.hauler, "Hauler", "/logistics/connector/cargo", body))
+		project = w.ok(w.web(w.hauler, http.MethodGet, "/logistics/operations/"+id, ""))
+		if got := numbers(target(t, project, "steel"))[3]; got != step.want {
+			t.Fatalf("steel in ships after %v more on the second ship = %v, want %v", step.count, got, step.want)
+		}
+	}
+	w.ok(w.appAs(w.hauler, "Hauler", "/logistics/connector/cargo", `{"timestamp":"`+later+`","items":[]}`))
 	steel := target(t, project, "steel")
 	if ships := steel["ships"].([]any); len(ships) != 1 || ships[0].(map[string]any)["name"] != "Hauler" {
 		t.Fatalf("steel ships = %v", ships)

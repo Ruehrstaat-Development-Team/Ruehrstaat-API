@@ -45,6 +45,7 @@ var migrations = []Migration{
 	migrationCommunityGoals,
 	migrationUserAltCmdrNames,
 	migrationUserDropNickname,
+	migrationCommanderCargoPerCommander,
 }
 
 type runtimeSchemaRequirement struct {

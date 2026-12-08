@@ -132,6 +132,8 @@ func setup() (*http.Server, error) {
 
 	// Live logistics updates reach every API instance through Redis.
 	logistics.StartBridge(context.Background())
+	// Pages showing a jumping carrier learn of its departure even when nobody uploads it.
+	logistics.StartDepartureWatch(db.DB)
 
 	log.Println("Startup phase: commodities")
 	if err := commodity.Sync(context.Background(), db.DB); err != nil {

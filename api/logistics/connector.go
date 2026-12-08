@@ -158,7 +158,8 @@ func connectorDepot(c *gin.Context) {
 }
 
 // PUT /logistics/connector/cargo: the commander's ship cargo (Cargo.json). It counts in
-// the operations they take part in.
+// the operations they take part in. Each of the account's commanders has its own ship, so
+// switching to another one doesn't replace the cargo the first still carries.
 func connectorCargo(c *gin.Context) {
 	user, ok := connectorUser(c)
 	if !ok {
@@ -184,11 +185,12 @@ func connectorCargo(c *gin.Context) {
 		}
 	}
 
+	commander := commanderKey(auth.JournalCommander(c))
 	at := journalTime(dto.Timestamp, time.Now())
 	outcome := outcomeChanged
 	err := db.DB.Transaction(func(tx *gorm.DB) error {
 		cargo := &entities.CommanderCargo{}
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ?", user.ID).First(cargo).Error
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ? AND commander = ?", user.ID, commander).First(cargo).Error
 		isNew := err == gorm.ErrRecordNotFound
 		if err != nil && !isNew {
 			return err
@@ -200,11 +202,12 @@ func connectorCargo(c *gin.Context) {
 		if !isNew && slices.Equal(cargo.Items, items) {
 			outcome = outcomeUnchanged
 		}
-		cargo.UserID, cargo.Items, cargo.SeenAt = user.ID, items, at
 		if isNew {
-			return tx.Create(cargo).Error
+			return tx.Create(&entities.CommanderCargo{UserID: user.ID, Commander: commander, Items: items, SeenAt: at}).Error
 		}
-		return tx.Save(cargo).Error
+		// Not Save: it takes a row whose commander is "" (an upload without one) for a new one.
+		return tx.Model(&entities.CommanderCargo{}).Where("user_id = ? AND commander = ?", user.ID, commander).
+			Updates(map[string]any{"items": items, "seen_at": at, "updated_at": time.Now()}).Error
 	})
 	if err != nil {
 		internal(c, err)
@@ -214,6 +217,16 @@ func connectorCargo(c *gin.Context) {
 		logistics.NotifyUser(c.Request.Context(), db.DB, user.ID)
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "cargo": outcome})
+}
+
+// commanderKey is how a commander's ship cargo is stored: names are unique in the game
+// regardless of case.
+func commanderKey(name string) string {
+	key := []rune(strings.ToLower(name))
+	if len(key) > 255 {
+		key = key[:255]
+	}
+	return string(key)
 }
 
 // finishOperations moves the running operations building a finished site to done.
