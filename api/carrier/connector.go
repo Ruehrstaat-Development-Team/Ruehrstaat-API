@@ -11,8 +11,8 @@ import (
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/services/carrier"
-	"ruehrstaat-backend/services/colonisation"
 	"ruehrstaat-backend/services/commodity"
+	"ruehrstaat-backend/services/logistics"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -289,7 +289,7 @@ func carrierMarket(c *gin.Context) {
 	})
 	if ok {
 		if cargoOutcome == outcomeChanged {
-			colonisation.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
+			logistics.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
 		}
 		c.JSON(200, gin.H{"success": true, "market": outcome, "cargo": cargoOutcome})
 	}
@@ -333,7 +333,7 @@ func carrierTrade(c *gin.Context) {
 	})
 	if ok {
 		if cargoOutcome == outcomeChanged {
-			colonisation.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
+			logistics.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
 		}
 		c.JSON(200, gin.H{"success": true, "market": outcome, "cargo": cargoOutcome})
 	}
@@ -357,8 +357,10 @@ func writeCarrier(c *gin.Context, id uuid.UUID, change func(cr *entities.Carrier
 }
 
 // writeCarrierTx is writeCarrier for changes that also write other tables (the cargo ledger)
-// in the same transaction, under the carrier's lock.
+// in the same transaction, under the carrier's lock. A change to the carrier itself (where it
+// is, its orders, its space) reaches the logistics operations showing it.
 func writeCarrierTx(c *gin.Context, id uuid.UUID, change func(tx *gorm.DB, cr *entities.Carrier) ([]string, error)) bool {
+	saved := false
 	err := db.DB.Transaction(func(tx *gorm.DB) error {
 		cr := &entities.Carrier{}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).First(cr).Error; err != nil {
@@ -368,12 +370,16 @@ func writeCarrierTx(c *gin.Context, id uuid.UUID, change func(tx *gorm.DB, cr *e
 		if err != nil || len(columns) == 0 {
 			return err
 		}
+		saved = true
 		return tx.Model(cr).Select(slices.Concat(columns, []string{"UpdatedAt"})).Updates(cr).Error
 	})
 	if err != nil {
 		c.Error(err)
 		errors.ReturnWithError(c, carrier.ErrInternalServerError)
 		return false
+	}
+	if saved {
+		logistics.NotifyCarrier(c.Request.Context(), db.DB, id)
 	}
 	return true
 }

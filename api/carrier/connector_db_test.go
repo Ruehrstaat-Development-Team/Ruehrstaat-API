@@ -43,8 +43,8 @@ func newConnectorTest(t *testing.T) *connectorTest {
 		owner_id TEXT, category TEXT NOT NULL DEFAULT 'other')`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.DB.AutoMigrate(&entities.ConstructionSite{}, &entities.ColonisationProject{}, &entities.ColonisationProjectResource{},
-		&entities.ColonisationParticipant{}, &entities.ColonisationProjectCarrier{}, &entities.CarrierCargo{}, &entities.CommanderCargo{}); err != nil {
+	if err := db.DB.AutoMigrate(&entities.ConstructionSite{}, &entities.LogisticsOperation{}, &entities.OperationTarget{},
+		&entities.OperationParticipant{}, &entities.OperationCarrier{}, &entities.CarrierCargo{}, &entities.CommanderCargo{}); err != nil {
 		t.Fatal(err)
 	}
 	// Owned by someone else: the desktop user may still report what they see.

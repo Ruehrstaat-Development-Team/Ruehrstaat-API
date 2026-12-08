@@ -1,4 +1,4 @@
-package colonisation
+package logistics
 
 import (
 	"net/http"
@@ -10,22 +10,22 @@ import (
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
-	"ruehrstaat-backend/services/colonisation"
+	"ruehrstaat-backend/services/logistics"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
-// member signs in the website user and checks they may see colonisation projects.
+// member signs in the website user and checks they may see logistics operations.
 func member(c *gin.Context) (*entities.User, bool) {
 	user, err := auth.RequireSessionBoundAuth(c)
 	if err != nil {
 		errors.ReturnWithError(c, err)
 		return nil, false
 	}
-	if !colonisation.CanTakePart(user) {
-		errors.ReturnWithError(c, colonisation.ErrMembersOnly)
+	if !logistics.CanTakePart(user) {
+		errors.ReturnWithError(c, logistics.ErrMembersOnly)
 		return nil, false
 	}
 	return user, true
@@ -34,7 +34,7 @@ func member(c *gin.Context) (*entities.User, bool) {
 func parseID(c *gin.Context, name string) (uuid.UUID, bool) {
 	id, err := uuid.Parse(c.Param(name))
 	if err != nil {
-		errors.ReturnWithError(c, colonisation.ErrInvalidID)
+		errors.ReturnWithError(c, logistics.ErrInvalidID)
 		return uuid.Nil, false
 	}
 	return id, true
@@ -51,30 +51,30 @@ func formatMarketID(id int64) string {
 
 func internal(c *gin.Context, err error) {
 	c.Error(err)
-	errors.ReturnWithError(c, colonisation.ErrInternal)
+	errors.ReturnWithError(c, logistics.ErrInternal)
 }
 
-// findProject loads a project or answers 404.
-func findProject(c *gin.Context, tx *gorm.DB, id uuid.UUID) (*entities.ColonisationProject, bool) {
-	project := &entities.ColonisationProject{}
-	if err := tx.Where("id = ?", id).First(project).Error; err != nil {
+// findOperation loads an operation or answers 404.
+func findOperation(c *gin.Context, tx *gorm.DB, id uuid.UUID) (*entities.LogisticsOperation, bool) {
+	op := &entities.LogisticsOperation{}
+	if err := tx.Where("id = ?", id).First(op).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
-			errors.ReturnWithError(c, colonisation.ErrProjectNotFound)
+			errors.ReturnWithError(c, logistics.ErrOperationNotFound)
 		} else {
 			internal(c, err)
 		}
 		return nil, false
 	}
-	return project, true
+	return op, true
 }
 
-// respondProject answers with the project's page as the viewer sees it.
-func respondProject(c *gin.Context, status int, id uuid.UUID, viewer *entities.User) {
-	project, ok := findProject(c, db.DB, id)
+// respondOperation answers with the operation's page as the viewer sees it.
+func respondOperation(c *gin.Context, status int, id uuid.UUID, viewer *entities.User) {
+	op, ok := findOperation(c, db.DB, id)
 	if !ok {
 		return
 	}
-	view, err := colonisation.Load(db.DB, project, viewer)
+	view, err := logistics.Load(db.DB, op, viewer)
 	if err != nil {
 		internal(c, err)
 		return
@@ -83,7 +83,7 @@ func respondProject(c *gin.Context, status int, id uuid.UUID, viewer *entities.U
 }
 
 func respondOK(c *gin.Context, id uuid.UUID, viewer *entities.User) {
-	respondProject(c, http.StatusOK, id, viewer)
+	respondOperation(c, http.StatusOK, id, viewer)
 }
 
 // journalTime limits a time the desktop app reports to at most a few minutes past now; a

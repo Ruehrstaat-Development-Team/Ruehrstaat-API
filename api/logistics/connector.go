@@ -1,4 +1,4 @@
-package colonisation
+package logistics
 
 import (
 	"net/http"
@@ -10,8 +10,8 @@ import (
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
-	"ruehrstaat-backend/services/colonisation"
 	"ruehrstaat-backend/services/commodity"
+	"ruehrstaat-backend/services/logistics"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -62,13 +62,13 @@ func connectorUser(c *gin.Context) (*entities.User, bool) {
 		return nil, false
 	}
 	if !auth.AllowConnectorWrite(c.Request.Context(), "session:"+session.ID.String()) {
-		errors.ReturnWithError(c, colonisation.ErrRateLimited)
+		errors.ReturnWithError(c, logistics.ErrRateLimited)
 		return nil, false
 	}
 	return user, true
 }
 
-// PUT /colonisation/connector/depot: a commander is docked at a construction site
+// PUT /logistics/connector/depot: a commander is docked at a construction site
 // (ColonisationConstructionDepot). Any signed-in commander may report sites.
 func connectorDepot(c *gin.Context) {
 	if _, ok := connectorUser(c); !ok {
@@ -80,7 +80,7 @@ func connectorDepot(c *gin.Context) {
 	}
 	marketID, ok := parseMarketID(dto.MarketID)
 	if !ok {
-		errors.ReturnWithError(c, colonisation.ErrSiteNotFound)
+		errors.ReturnWithError(c, logistics.ErrSiteNotFound)
 		return
 	}
 	resources := make(entities.ConstructionResources, 0, len(dto.Resources))
@@ -126,10 +126,7 @@ func connectorDepot(c *gin.Context) {
 			return err
 		}
 		if site.Complete {
-			// Finished sites finish their projects.
-			return tx.Model(&entities.ColonisationProject{}).
-				Where("site_market_id = ? AND status = ?", marketID, entities.ColonisationProjectActive).
-				Updates(map[string]any{"status": entities.ColonisationProjectComplete, "updated_at": time.Now()}).Error
+			return finishOperations(tx, marketID)
 		}
 		return nil
 	})
@@ -138,13 +135,13 @@ func connectorDepot(c *gin.Context) {
 		return
 	}
 	if outcome == outcomeChanged {
-		colonisation.NotifySite(c.Request.Context(), db.DB, marketID)
+		logistics.NotifySite(c.Request.Context(), db.DB, marketID)
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "site": outcome})
 }
 
-// PUT /colonisation/connector/cargo: the commander's ship cargo (Cargo.json). It counts in
-// the projects they take part in.
+// PUT /logistics/connector/cargo: the commander's ship cargo (Cargo.json). It counts in
+// the operations they take part in.
 func connectorCargo(c *gin.Context) {
 	user, ok := connectorUser(c)
 	if !ok {
@@ -197,7 +194,27 @@ func connectorCargo(c *gin.Context) {
 		return
 	}
 	if outcome == outcomeChanged {
-		colonisation.NotifyUser(c.Request.Context(), db.DB, user.ID)
+		logistics.NotifyUser(c.Request.Context(), db.DB, user.ID)
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "cargo": outcome})
+}
+
+// finishOperations moves the running operations building a finished site to done.
+func finishOperations(tx *gorm.DB, marketID int64) error {
+	var operations []entities.LogisticsOperation
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("site_market_id = ? AND status = ? AND phase <> ?", marketID, entities.OperationActive, entities.PhaseDone).
+		Find(&operations).Error; err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	for i := range operations {
+		op := &operations[i]
+		op.Phase = entities.PhaseDone
+		op.History = append(op.History, entities.PhaseChange{Phase: entities.PhaseDone, At: now})
+		if err := tx.Model(op).Select("Phase", "History", "UpdatedAt").Updates(op).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }

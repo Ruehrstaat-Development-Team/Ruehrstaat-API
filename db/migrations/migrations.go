@@ -40,6 +40,7 @@ var migrations = []Migration{
 	migrationCarrierTelemetryTimes,
 	migrationCarrierSpaceUsage,
 	migrationCarrierTritiumReserve,
+	migrationLogistics,
 }
 
 type runtimeSchemaRequirement struct {

@@ -1,4 +1,4 @@
-package colonisation
+package logistics
 
 import (
 	"encoding/json"
@@ -13,7 +13,7 @@ import (
 	"ruehrstaat-backend/auth/authtest"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
-	"ruehrstaat-backend/services/colonisation"
+	"ruehrstaat-backend/services/logistics"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -58,8 +58,8 @@ func newWorld(t *testing.T) *world {
 			t.Fatal(err)
 		}
 	}
-	if err := db.DB.AutoMigrate(&entities.ConstructionSite{}, &entities.ColonisationProject{}, &entities.ColonisationProjectResource{},
-		&entities.ColonisationParticipant{}, &entities.ColonisationProjectCarrier{}, &entities.CarrierCargo{}, &entities.CommanderCargo{}); err != nil {
+	if err := db.DB.AutoMigrate(&entities.ConstructionSite{}, &entities.LogisticsOperation{}, &entities.OperationTarget{},
+		&entities.OperationParticipant{}, &entities.OperationCarrier{}, &entities.CarrierCargo{}, &entities.CommanderCargo{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -149,53 +149,56 @@ func (w *world) ok(code int, body map[string]any) map[string]any {
 const depot = `{"marketId":"3960461314","timestamp":"2026-12-07T16:52:07Z","name":"Orbital Construction Site: Linnaeus Legacy","system":"HIP 34138","stationType":"SpaceConstructionDepot","progress":0.206666,
 	"resources":[{"commodity":"aluminium","required":1033,"provided":0,"payment":3239},{"commodity":"steel","required":2437,"provided":1232,"payment":5057},{"commodity":"titanium","required":1755,"provided":157,"payment":5360}]}`
 
-func resource(t *testing.T, project map[string]any, symbol string) map[string]any {
+func target(t *testing.T, op map[string]any, symbol string) map[string]any {
 	t.Helper()
-	for _, r := range project["resources"].([]any) {
+	for _, r := range op["targets"].([]any) {
 		if r.(map[string]any)["commodity"] == symbol {
 			return r.(map[string]any)
 		}
 	}
-	t.Fatalf("no %s in %v", symbol, project["resources"])
+	t.Fatalf("no %s in %v", symbol, op["targets"])
 	return nil
 }
 
+// numbers are a target's required, delivered, on carriers, in ships and to buy.
 func numbers(r map[string]any) [5]float64 {
-	return [5]float64{r["required"].(float64), r["provided"].(float64), r["onCarriers"].(float64), r["inShips"].(float64), r["toBuy"].(float64)}
+	return [5]float64{r["required"].(float64), r["delivered"].(float64), r["onCarriers"].(float64), r["inShips"].(float64), r["toBuy"].(float64)}
 }
 
-func TestColonisationProjectFromSiteToCompletion(t *testing.T) {
+func TestColonisationOperationFromSiteToCompletion(t *testing.T) {
 	w := newWorld(t)
 
+	// Through the path apps from before the rename use.
 	if body := w.ok(w.app(w.hauler, "/colonisation/connector/depot", depot)); body["site"] != "changed" {
 		t.Fatalf("depot = %v", body)
 	}
-	if body := w.ok(w.app(w.hauler, "/colonisation/connector/depot", strings.Replace(depot, "16:52:07", "16:40:00", 1))); body["site"] != "outdated" {
+	if body := w.ok(w.app(w.hauler, "/logistics/connector/depot", strings.Replace(depot, "16:52:07", "16:40:00", 1))); body["site"] != "outdated" {
 		t.Fatalf("older depot = %v", body)
 	}
-	if code, _ := w.web(w.outside, http.MethodGet, "/colonisation/projects", ""); code != http.StatusForbidden {
+	if code, _ := w.web(w.outside, http.MethodGet, "/logistics/operations", ""); code != http.StatusForbidden {
 		t.Fatalf("outsider sees projects: %d", code)
 	}
-	if code, _ := w.app(w.outside, "/colonisation/connector/depot", depot); code != http.StatusOK {
+	if code, _ := w.app(w.outside, "/logistics/connector/depot", depot); code != http.StatusOK {
 		t.Fatalf("any commander may report sites: %d", code)
 	}
 
-	project := w.ok(w.web(w.owner, http.MethodPost, "/colonisation/projects", `{"siteMarketId":"3960461314"}`))
+	project := w.ok(w.web(w.owner, http.MethodPost, "/logistics/operations", `{"siteMarketId":"3960461314"}`))
 	id := project["id"].(string)
-	if project["name"] != "Linnaeus Legacy" || project["system"] != "HIP 34138" || project["joined"] != true || project["canEdit"] != true {
+	if project["name"] != "Linnaeus Legacy" || project["system"] != "HIP 34138" || project["type"] != "colonisation" || project["phase"] != "loading" ||
+		project["joined"] != true || project["canEdit"] != true || project["canMovePhase"] != true {
 		t.Fatalf("project = %v", project)
 	}
-	if got := numbers(resource(t, project, "steel")); got != [5]float64{2437, 1232, 0, 0, 1205} {
+	if got := numbers(target(t, project, "steel")); got != [5]float64{2437, 1232, 0, 0, 1205} {
 		t.Fatalf("steel = %v", got)
 	}
 
 	// The owner counts the hold and adds the carrier; the hauler may not add it.
 	carrier := w.carrier.String()
 	w.ok(w.web(w.owner, http.MethodPut, "/carrier/"+carrier+"/cargo", `{"wholeHold":true,"items":[{"commodity":"steel","count":500}]}`))
-	if code, _ := w.web(w.hauler, http.MethodPut, "/colonisation/projects/"+id+"/carriers/"+carrier, ""); code != http.StatusForbidden {
+	if code, _ := w.web(w.hauler, http.MethodPut, "/logistics/operations/"+id+"/carriers/"+carrier, ""); code != http.StatusForbidden {
 		t.Fatalf("hauler added someone else's carrier: %d", code)
 	}
-	w.ok(w.web(w.owner, http.MethodPut, "/colonisation/projects/"+id+"/carriers/"+carrier, ""))
+	w.ok(w.web(w.owner, http.MethodPut, "/logistics/operations/"+id+"/carriers/"+carrier, ""))
 
 	// Commanders trade and transfer at the carrier after the count.
 	later := time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
@@ -211,25 +214,25 @@ func TestColonisationProjectFromSiteToCompletion(t *testing.T) {
 	}
 
 	// The hauler joins; their ship's cargo counts.
-	w.ok(w.web(w.hauler, http.MethodPut, "/colonisation/projects/"+id+"/participants/me", ""))
-	if body := w.ok(w.app(w.hauler, "/colonisation/connector/cargo", `{"timestamp":"`+later+`","items":[{"commodity":"steel","count":100},{"commodity":"titanium","count":50}]}`)); body["cargo"] != "changed" {
+	w.ok(w.web(w.hauler, http.MethodPut, "/logistics/operations/"+id+"/participants/me", ""))
+	if body := w.ok(w.app(w.hauler, "/logistics/connector/cargo", `{"timestamp":"`+later+`","items":[{"commodity":"steel","count":100},{"commodity":"titanium","count":50}]}`)); body["cargo"] != "changed" {
 		t.Fatalf("cargo = %v", body)
 	}
 
-	project = w.ok(w.web(w.hauler, http.MethodGet, "/colonisation/projects/"+id, ""))
-	if got := numbers(resource(t, project, "steel")); got != [5]float64{2437, 1232, 400, 100, 705} {
+	project = w.ok(w.web(w.hauler, http.MethodGet, "/logistics/operations/"+id, ""))
+	if got := numbers(target(t, project, "steel")); got != [5]float64{2437, 1232, 400, 100, 705} {
 		t.Fatalf("steel = %v", got)
 	}
-	if got := numbers(resource(t, project, "titanium")); got != [5]float64{1755, 157, 300, 50, 1248} {
+	if got := numbers(target(t, project, "titanium")); got != [5]float64{1755, 157, 300, 50, 1248} {
 		t.Fatalf("titanium = %v", got)
 	}
-	if got := numbers(resource(t, project, "aluminium")); got != [5]float64{1033, 0, 0, 0, 1033} {
+	if got := numbers(target(t, project, "aluminium")); got != [5]float64{1033, 0, 0, 0, 1033} {
 		t.Fatalf("aluminium = %v", got)
 	}
 	if project["joined"] != true || project["canEdit"] != false || len(project["participants"].([]any)) != 2 {
 		t.Fatalf("hauler's view = %v", project)
 	}
-	steel := resource(t, project, "steel")
+	steel := target(t, project, "steel")
 	if ships := steel["ships"].([]any); len(ships) != 1 || ships[0].(map[string]any)["name"] != "Hauler" {
 		t.Fatalf("steel ships = %v", ships)
 	}
@@ -242,22 +245,29 @@ func TestColonisationProjectFromSiteToCompletion(t *testing.T) {
 		t.Fatalf("cargo after an old market = %v", cargo)
 	}
 	w.ok(w.app(w.hauler, "/carrier/connector/market", `{"marketId":"3706017536","timestamp":"`+latest+`","items":[{"commodity":"steel","buyPrice":4179,"stock":900}]}`))
-	if got := numbers(resource(t, w.ok(w.web(w.owner, http.MethodGet, "/colonisation/projects/"+id, "")), "steel")); got[2] != 900 {
+	if got := numbers(target(t, w.ok(w.web(w.owner, http.MethodGet, "/logistics/operations/"+id, "")), "steel")); got[2] != 900 {
 		t.Fatalf("steel after a newer market = %v", got)
 	}
 
-	// The site finishes: so does the project.
+	// The site finishes: the operation is done.
 	done := strings.Replace(strings.Replace(depot, "16:52:07", "18:00:00", 1), `"progress":0.206666`, `"progress":1,"complete":true`, 1)
-	w.ok(w.app(w.hauler, "/colonisation/connector/depot", done))
-	list := w.listProjects(w.owner, "complete")
-	if len(list) != 1 || list[0]["status"] != "complete" {
-		t.Fatalf("complete projects = %v", list)
+	w.ok(w.app(w.hauler, "/logistics/connector/depot", done))
+	list := w.listOperations(w.owner, "done")
+	if len(list) != 1 || list[0]["phase"] != "done" || list[0]["status"] != "active" {
+		t.Fatalf("done operations = %v", list)
+	}
+	if active := w.listOperations(w.owner, "active"); len(active) != 0 {
+		t.Fatalf("active operations = %v", active)
+	}
+	history := w.ok(w.web(w.owner, http.MethodGet, "/logistics/operations/"+id, ""))["history"].([]any)
+	if len(history) != 2 || history[1].(map[string]any)["phase"] != "done" || history[1].(map[string]any)["by"] != nil {
+		t.Fatalf("history = %v", history)
 	}
 }
 
-func (w *world) listProjects(s session, status string) []map[string]any {
+func (w *world) listOperations(s session, status string) []map[string]any {
 	w.t.Helper()
-	req := httptest.NewRequest(http.MethodGet, "https://api.example/v1/colonisation/projects?status="+status, nil)
+	req := httptest.NewRequest(http.MethodGet, "https://api.example/v1/logistics/operations?status="+status, nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0")
 	req.Header.Set("Origin", "https://app.example")
 	req.Header.Set("Authorization", "Bearer "+s.web)
@@ -271,48 +281,48 @@ func (w *world) listProjects(s session, status string) []map[string]any {
 	return list
 }
 
-func TestManualProjects(t *testing.T) {
+func TestManualOperations(t *testing.T) {
 	w := newWorld(t)
-	if code, body := w.web(w.owner, http.MethodPost, "/colonisation/projects", `{"name":"Next station","resources":[]}`); code != http.StatusBadRequest {
+	if code, body := w.web(w.owner, http.MethodPost, "/logistics/operations", `{"name":"Next station","targets":[]}`); code != http.StatusBadRequest {
 		t.Fatalf("project without requirements: %d %v", code, body)
 	}
-	if code, _ := w.web(w.owner, http.MethodPost, "/colonisation/projects", `{"name":"X","resources":[{"commodity":"unobtainium","required":5}]}`); code != http.StatusBadRequest {
+	if code, _ := w.web(w.owner, http.MethodPost, "/logistics/operations", `{"name":"X","targets":[{"commodity":"unobtainium","required":5}]}`); code != http.StatusBadRequest {
 		t.Fatalf("unknown commodity: %d", code)
 	}
-	if code, _ := w.web(w.owner, http.MethodPost, "/colonisation/projects", `{"name":"X","resources":[{"commodity":"steel","required":5},{"commodity":"$Steel_name;","required":6}]}`); code != http.StatusBadRequest {
+	if code, _ := w.web(w.owner, http.MethodPost, "/logistics/operations", `{"name":"X","targets":[{"commodity":"steel","required":5},{"commodity":"$Steel_name;","required":6}]}`); code != http.StatusBadRequest {
 		t.Fatalf("duplicate commodity: %d", code)
 	}
-	project := w.ok(w.web(w.owner, http.MethodPost, "/colonisation/projects", `{"name":" Next station ","system":"HIP 34138","resources":[{"commodity":"Steel","required":2437,"provided":10},{"commodity":"liquidoxygen","required":780}]}`))
+	project := w.ok(w.web(w.owner, http.MethodPost, "/logistics/operations", `{"name":" Next station ","system":"HIP 34138","targets":[{"commodity":"Steel","required":2437,"provided":10},{"commodity":"liquidoxygen","required":780}]}`))
 	id := project["id"].(string)
-	if project["name"] != "Next station" || len(project["resources"].([]any)) != 2 || resource(t, project, "liquidoxygen")["name"] != "Liquid oxygen" {
+	if project["name"] != "Next station" || len(project["targets"].([]any)) != 2 || target(t, project, "liquidoxygen")["name"] != "Liquid oxygen" {
 		t.Fatalf("project = %v", project)
 	}
-	if code, _ := w.web(w.hauler, http.MethodPatch, "/colonisation/projects/"+id, `{"name":"Mine"}`); code != http.StatusForbidden {
+	if code, _ := w.web(w.hauler, http.MethodPatch, "/logistics/operations/"+id, `{"name":"Mine"}`); code != http.StatusForbidden {
 		t.Fatalf("hauler renamed the project: %d", code)
 	}
-	project = w.ok(w.web(w.owner, http.MethodPatch, "/colonisation/projects/"+id, `{"resources":[{"commodity":"steel","required":100}],"status":"archived"}`))
-	if project["status"] != "archived" || len(project["resources"].([]any)) != 1 {
+	project = w.ok(w.web(w.owner, http.MethodPatch, "/logistics/operations/"+id, `{"targets":[{"commodity":"steel","required":100}],"status":"archived"}`))
+	if project["status"] != "archived" || len(project["targets"].([]any)) != 1 {
 		t.Fatalf("updated = %v", project)
 	}
-	if code, _ := w.web(w.owner, http.MethodPatch, "/colonisation/projects/"+id, `{"siteMarketId":"123"}`); code != http.StatusNotFound {
+	if code, _ := w.web(w.owner, http.MethodPatch, "/logistics/operations/"+id, `{"siteMarketId":"123"}`); code != http.StatusNotFound {
 		t.Fatalf("link to an unseen site: %d", code)
 	}
-	if code, _ := w.web(w.owner, http.MethodDelete, "/colonisation/projects/"+id, ""); code != http.StatusNoContent {
+	if code, _ := w.web(w.owner, http.MethodDelete, "/logistics/operations/"+id, ""); code != http.StatusNoContent {
 		t.Fatalf("delete: %d", code)
 	}
-	if code, _ := w.web(w.owner, http.MethodGet, "/colonisation/projects/"+id, ""); code != http.StatusNotFound {
+	if code, _ := w.web(w.owner, http.MethodGet, "/logistics/operations/"+id, ""); code != http.StatusNotFound {
 		t.Fatalf("deleted project: %d", code)
 	}
 }
 
 func TestUploadsNotifyWatchingPages(t *testing.T) {
 	w := newWorld(t)
-	w.ok(w.app(w.hauler, "/colonisation/connector/depot", depot))
-	project := w.ok(w.web(w.owner, http.MethodPost, "/colonisation/projects", `{"siteMarketId":"3960461314"}`))
+	w.ok(w.app(w.hauler, "/logistics/connector/depot", depot))
+	project := w.ok(w.web(w.owner, http.MethodPost, "/logistics/operations", `{"siteMarketId":"3960461314"}`))
 	id := uuid.MustParse(project["id"].(string))
-	w.ok(w.web(w.hauler, http.MethodPut, "/colonisation/projects/"+id.String()+"/participants/me", ""))
+	w.ok(w.web(w.hauler, http.MethodPut, "/logistics/operations/"+id.String()+"/participants/me", ""))
 
-	changed, stop := colonisation.Subscribe(id)
+	changed, stop := logistics.Subscribe(id)
 	defer stop()
 	expect := func(what string) {
 		t.Helper()
@@ -322,12 +332,12 @@ func TestUploadsNotifyWatchingPages(t *testing.T) {
 			t.Fatalf("no notice after %s", what)
 		}
 	}
-	w.ok(w.app(w.hauler, "/colonisation/connector/cargo", `{"timestamp":"2026-12-07T17:00:00Z","items":[{"commodity":"steel","count":100}]}`))
+	w.ok(w.app(w.hauler, "/logistics/connector/cargo", `{"timestamp":"2026-12-07T17:00:00Z","items":[{"commodity":"steel","count":100}]}`))
 	expect("a cargo upload")
-	w.ok(w.app(w.hauler, "/colonisation/connector/depot", strings.Replace(depot, `"provided":1232`, `"provided":1332`, 1)))
+	w.ok(w.app(w.hauler, "/logistics/connector/depot", strings.Replace(depot, `"provided":1232`, `"provided":1332`, 1)))
 	expect("a site update")
 	// Unchanged uploads don't notify.
-	w.ok(w.app(w.hauler, "/colonisation/connector/cargo", `{"timestamp":"2026-12-07T17:00:05Z","items":[{"commodity":"steel","count":100}]}`))
+	w.ok(w.app(w.hauler, "/logistics/connector/cargo", `{"timestamp":"2026-12-07T17:00:05Z","items":[{"commodity":"steel","count":100}]}`))
 	select {
 	case <-changed:
 		t.Fatal("notice for an unchanged upload")

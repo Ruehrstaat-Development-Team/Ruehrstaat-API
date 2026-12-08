@@ -7,6 +7,7 @@ import (
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/serialize"
 	"ruehrstaat-backend/services/carrier"
+	"ruehrstaat-backend/services/logistics"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -197,6 +198,7 @@ func updateCarrierOverride(c *gin.Context) {
 		errors.ReturnWithError(c, carrier.ErrInternalServerError)
 		return
 	}
+	logistics.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
 
 	s := (&serialize.CarrierSerializer{}).ParseFlags(c)
 	withFuelReserve(c, s, &cr)
@@ -342,6 +344,7 @@ func updateCarrier(c *gin.Context) {
 		errors.ReturnWithError(c, carrier.ErrInternalServerError)
 		return
 	}
+	logistics.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
 
 	s := (&serialize.CarrierSerializer{}).ParseFlags(c)
 	withFuelReserve(c, s, &cr)

@@ -1,4 +1,4 @@
-package colonisation
+package logistics
 
 import (
 	"io"
@@ -6,13 +6,13 @@ import (
 	"time"
 
 	"ruehrstaat-backend/db"
-	"ruehrstaat-backend/services/colonisation"
+	"ruehrstaat-backend/services/logistics"
 
 	"github.com/gin-gonic/gin"
 )
 
-// The stream only says "look again"; the page then loads the project as usual. That keeps one
-// way to read a project and makes a missed notice harmless.
+// The stream only says "look again"; the page then loads the operation as usual. That keeps one
+// way to read an operation and makes a missed notice harmless.
 var (
 	// The stream ends after this long; the page reconnects with a fresh token, so a revoked
 	// session stops getting notices.
@@ -23,9 +23,9 @@ var (
 	coalesce = 500 * time.Millisecond
 )
 
-// GET /colonisation/projects/:id/live: Server-Sent Events. "hello" on connect, "changed"
-// when the project's numbers may have changed, "bye" before the server ends the stream.
-func liveProject(c *gin.Context) {
+// GET /logistics/operations/:id/live: Server-Sent Events. "hello" on connect, "changed"
+// when the operation's numbers may have changed, "bye" before the server ends the stream.
+func liveOperation(c *gin.Context) {
 	if _, ok := member(c); !ok {
 		return
 	}
@@ -33,10 +33,10 @@ func liveProject(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if _, ok := findProject(c, db.DB, id); !ok {
+	if _, ok := findOperation(c, db.DB, id); !ok {
 		return
 	}
-	changed, stop := colonisation.Subscribe(id)
+	changed, stop := logistics.Subscribe(id)
 	defer stop()
 
 	header := c.Writer.Header()
@@ -66,7 +66,7 @@ func liveProject(c *gin.Context) {
 		select {
 		case <-c.Request.Context().Done():
 			return
-		case <-colonisation.Closing():
+		case <-logistics.Closing():
 			write("event: bye\ndata: {}\n\n")
 			return
 		case <-end.C:

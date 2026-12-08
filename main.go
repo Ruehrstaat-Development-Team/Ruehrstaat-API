@@ -16,8 +16,8 @@ import (
 	"ruehrstaat-backend/constants"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/logging"
-	"ruehrstaat-backend/services/colonisation"
 	"ruehrstaat-backend/services/commodity"
+	"ruehrstaat-backend/services/logistics"
 	"ruehrstaat-backend/services/media"
 	"ruehrstaat-backend/services/moria"
 	"runtime"
@@ -130,8 +130,8 @@ func setup() (*http.Server, error) {
 		return nil, err
 	}
 
-	// Live colonisation updates reach every API instance through Redis.
-	colonisation.StartBridge(context.Background())
+	// Live logistics updates reach every API instance through Redis.
+	logistics.StartBridge(context.Background())
 
 	log.Println("Startup phase: commodities")
 	if err := commodity.Sync(context.Background(), db.DB); err != nil {
@@ -181,7 +181,7 @@ func setup() (*http.Server, error) {
 	log.Println("Startup phase complete: http server")
 	log.Println("Listening on :8000")
 	server := &http.Server{Addr: ":8000", Handler: r}
-	server.RegisterOnShutdown(colonisation.Close)
+	server.RegisterOnShutdown(logistics.Close)
 	return server, nil
 }
 

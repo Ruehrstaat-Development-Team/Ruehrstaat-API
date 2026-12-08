@@ -20,12 +20,14 @@ var migrationColonisation = Migration{
 	},
 }
 
+// The project tables are the logistics tables since migrationLogistics; a fresh database gets
+// them in their current shape here.
 var colonisationTables = []any{
 	&entities.ConstructionSite{},
-	&entities.ColonisationProject{},
-	&entities.ColonisationProjectResource{},
-	&entities.ColonisationParticipant{},
-	&entities.ColonisationProjectCarrier{},
+	&entities.LogisticsOperation{},
+	&entities.OperationTarget{},
+	&entities.OperationParticipant{},
+	&entities.OperationCarrier{},
 	&entities.CarrierCargo{},
 	&entities.CommanderCargo{},
 }

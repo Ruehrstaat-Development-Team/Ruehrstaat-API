@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"ruehrstaat-backend/db/entities"
+	"ruehrstaat-backend/services/galaxy"
 )
 
 // How a journal update changed one part of a carrier.
@@ -47,7 +48,7 @@ func seeLocation(cr *entities.Carrier, at time.Time, system, body string) string
 	cr.LocationSince = &at
 
 	switch {
-	case !inSystem(cr.CurrentLocation, system):
+	case !galaxy.InSystem(cr.CurrentLocation, system):
 		moveTo(cr, firstNonEmpty(body, system))
 	case body == "" || strings.EqualFold(cr.CurrentLocation, body):
 		// A sighting without a body adds nothing to what is known in this system.
@@ -60,14 +61,6 @@ func seeLocation(cr *entities.Carrier, at time.Time, system, body string) string
 		moveTo(cr, body)
 	}
 	return outcomeChanged
-}
-
-// inSystem reports whether location (a system or one of its bodies) lies in system. Bodies
-// are named after their system ("Sowiio ABC 1"); the few with their own names ("Earth") are
-// not recognised and read as another system.
-func inSystem(location, system string) bool {
-	location, system = strings.ToLower(location), strings.ToLower(system)
-	return location == system || strings.HasPrefix(location, system+" ")
 }
 
 func moveTo(cr *entities.Carrier, location string) {

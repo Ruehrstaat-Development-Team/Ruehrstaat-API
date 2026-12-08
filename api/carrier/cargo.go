@@ -10,8 +10,8 @@ import (
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/serialize"
 	"ruehrstaat-backend/services/carrier"
-	"ruehrstaat-backend/services/colonisation"
 	"ruehrstaat-backend/services/commodity"
+	"ruehrstaat-backend/services/logistics"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -157,7 +157,7 @@ func carrierCargoTransfer(c *gin.Context) {
 	})
 	if ok {
 		if outcome == outcomeChanged {
-			colonisation.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
+			logistics.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
 		}
 		c.JSON(http.StatusOK, gin.H{"success": true, "cargo": outcome})
 	}
@@ -204,7 +204,7 @@ func cargoView(tx *gorm.DB, cr *entities.Carrier, user *entities.User) (*cargoRe
 	if err := tx.Where("carrier_id = ?", cr.ID).Order("commodity").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	out := &cargoResponse{CountedAt: cr.CargoCountedAt, Items: make([]cargoItemResponse, 0, len(rows)), CanCount: colonisation.CanManageCarrier(user, cr), TritiumReserve: cr.TritiumReserve}
+	out := &cargoResponse{CountedAt: cr.CargoCountedAt, Items: make([]cargoItemResponse, 0, len(rows)), CanCount: logistics.CanManageCarrier(user, cr), TritiumReserve: cr.TritiumReserve}
 	for _, row := range rows {
 		item := cargoItemResponse{Commodity: row.Commodity, Name: row.Commodity, Count: row.Count, CountedAt: row.CountedAt, ChangedAt: row.ChangedAt}
 		if known, ok := commodity.Lookup(row.Commodity); ok {
@@ -220,7 +220,7 @@ func cargoView(tx *gorm.DB, cr *entities.Carrier, user *entities.User) (*cargoRe
 
 func cargoCarrier(c *gin.Context) (*entities.Carrier, *entities.User, bool) {
 	user := c.MustGet("user").(*entities.User)
-	if !colonisation.CanTakePart(user) {
+	if !logistics.CanTakePart(user) {
 		errors.ReturnWithError(c, carrier.ErrForbidden)
 		return nil, nil, false
 	}
@@ -259,7 +259,7 @@ func countCarrierCargo(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if !colonisation.CanManageCarrier(user, cr) {
+	if !logistics.CanManageCarrier(user, cr) {
 		errors.ReturnWithError(c, carrier.ErrForbidden)
 		return
 	}
@@ -306,7 +306,7 @@ func countCarrierCargo(c *gin.Context) {
 	if !ok {
 		return
 	}
-	colonisation.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
+	logistics.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
 	if err := db.DB.Where("id = ?", cr.ID).First(cr).Error; err != nil {
 		c.Error(err)
 		errors.ReturnWithError(c, carrier.ErrInternalServerError)

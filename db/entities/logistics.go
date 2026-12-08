@@ -1,0 +1,250 @@
+package entities
+
+import (
+	"database/sql/driver"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// ConstructionSite is a colonisation construction site as the latest ColonisationConstructionDepot
+// event of any commander showed it.
+type ConstructionSite struct {
+	MarketID    int64                 `gorm:"primaryKey;autoIncrement:false"`
+	Name        string                `gorm:"type:varchar(128);not null;default:''"`
+	System      string                `gorm:"type:varchar(128);not null;default:''"`
+	StationType string                `gorm:"type:varchar(64);not null;default:''"`
+	Progress    float64               `gorm:"not null;default:0"` // 0 to 1
+	Complete    bool                  `gorm:"not null;default:false"`
+	Failed      bool                  `gorm:"not null;default:false"`
+	Resources   ConstructionResources `gorm:"type:jsonb"`
+	// Journal time of the event; older events don't change the site.
+	SeenAt    time.Time `gorm:"not null;index"`
+	UpdatedAt time.Time
+}
+
+// ConstructionResource is one commodity a site needs and how much of it has been handed in.
+type ConstructionResource struct {
+	Commodity string `json:"commodity"` // journal symbol, "steel"
+	Required  int64  `json:"required"`
+	Provided  int64  `json:"provided"`
+	Payment   int64  `json:"payment"` // credits per tonne
+}
+
+type ConstructionResources []ConstructionResource
+
+func (r ConstructionResources) Value() (driver.Value, error) { return jsonValue(r) }
+func (r *ConstructionResources) Scan(value any) error {
+	return scanJSON(value, (*[]ConstructionResource)(r))
+}
+
+// OperationType is what a logistics operation hauls for. It decides where "delivered" comes
+// from and which phases the operation goes through.
+type OperationType string
+
+const (
+	// Build a colonisation construction site; delivered is what the site has received.
+	OperationColonisation OperationType = "colonisation"
+	// A station pays top prices for a while (Rackham's Peak's public holiday).
+	OperationEvent OperationType = "event"
+	// Deliver to a community goal's station before it expires.
+	OperationCommunityGoal OperationType = "community-goal"
+	// Buy cheap at one market, carry, sell dear at another.
+	OperationTrade OperationType = "trade"
+	// Miners sell to the carrier, which then sells elsewhere.
+	OperationMining OperationType = "mining"
+	// Fill a carrier (tritium for a long trip, stock for an expedition); nothing is delivered.
+	OperationSupply OperationType = "supply"
+)
+
+var operationTypes = []OperationType{OperationColonisation, OperationEvent, OperationCommunityGoal, OperationTrade, OperationMining, OperationSupply}
+
+func IsValidOperationType(t OperationType) bool {
+	return slices.Contains(operationTypes, t)
+}
+
+// OperationPhase is where an operation stands. Every type goes through them in this order;
+// supply operations have no underway or selling phase.
+type OperationPhase string
+
+const (
+	PhasePlanning OperationPhase = "planning"
+	PhaseLoading  OperationPhase = "loading"
+	PhaseUnderway OperationPhase = "underway"
+	// Selling at the destination, or delivering to a construction site or community goal.
+	PhaseSelling OperationPhase = "selling"
+	PhaseDone    OperationPhase = "done"
+)
+
+var allPhases = []OperationPhase{PhasePlanning, PhaseLoading, PhaseUnderway, PhaseSelling, PhaseDone}
+
+// Phases lists the phases an operation of this type goes through, in order.
+func (t OperationType) Phases() []OperationPhase {
+	if t == OperationSupply {
+		return []OperationPhase{PhasePlanning, PhaseLoading, PhaseDone}
+	}
+	return allPhases
+}
+
+// FirstPhase is where a new operation of this type starts: colonisation and supply load right
+// away, the others are planned first (a holiday or a goal may not happen).
+func (t OperationType) FirstPhase() OperationPhase {
+	if t == OperationColonisation || t == OperationSupply {
+		return PhaseLoading
+	}
+	return PhasePlanning
+}
+
+// Loads reports whether the phase still takes cargo on: targets of "as much as possible" only
+// count the carriers' room until then.
+func (p OperationPhase) Loads() bool {
+	return p == PhasePlanning || p == PhaseLoading
+}
+
+type OperationStatus string
+
+const (
+	OperationActive   OperationStatus = "active"
+	OperationArchived OperationStatus = "archived"
+)
+
+func IsValidOperationStatus(s OperationStatus) bool {
+	return s == OperationActive || s == OperationArchived
+}
+
+// LogisticsOperation is the squadron hauling for one goal: building a construction site,
+// selling at an event, a community goal, a trade run, mining or stocking a carrier. With a
+// linked construction site the targets come from the game; otherwise they are entered by hand.
+type LogisticsOperation struct {
+	ID   uuid.UUID     `gorm:"type:uuid;primaryKey"`
+	Type OperationType `gorm:"type:varchar(24);not null;default:'colonisation';index"`
+	Name string        `gorm:"type:varchar(120);not null"`
+	// The destination: a system, and the station there the cargo is sold or handed in at.
+	System  string `gorm:"type:varchar(128);not null;default:''"`
+	Station string `gorm:"type:varchar(128);not null;default:''"`
+	// Where the cargo is loaded, if anywhere in particular.
+	SourceSystem  string `gorm:"type:varchar(128);not null;default:''"`
+	SourceStation string `gorm:"type:varchar(128);not null;default:''"`
+	SiteMarketID  *int64 `gorm:"index"`
+	// When the event runs (a holiday, a goal's deadline); both optional.
+	WindowStart *time.Time
+	WindowEnd   *time.Time
+	Notes       string          `gorm:"type:text;not null;default:''"`
+	Phase       OperationPhase  `gorm:"type:varchar(16);not null;default:'loading';index"`
+	History     PhaseChanges    `gorm:"type:jsonb"`
+	Status      OperationStatus `gorm:"type:varchar(16);not null;default:'active';index"`
+	CreatedByID uuid.UUID       `gorm:"type:uuid;not null"`
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+// PhaseChange is one step of an operation, for its phase track.
+type PhaseChange struct {
+	Phase OperationPhase `json:"phase"`
+	At    time.Time      `json:"at"`
+	// Who moved it; nil when the game did (a finished construction site).
+	ByID *uuid.UUID `json:"byId,omitempty"`
+}
+
+type PhaseChanges []PhaseChange
+
+func (p PhaseChanges) Value() (driver.Value, error) { return jsonValue(p) }
+func (p *PhaseChanges) Scan(value any) error        { return scanJSON(value, (*[]PhaseChange)(p)) }
+
+// OperationTarget is a commodity an operation hauls, entered by hand (for colonisation
+// operations without a site). Fill means "as much as possible": the carriers' room decides.
+type OperationTarget struct {
+	OperationID uuid.UUID `gorm:"type:uuid;primaryKey"`
+	Commodity   string    `gorm:"type:varchar(64);primaryKey"`
+	Required    int64     `gorm:"not null;default:0"`
+	Provided    int64     `gorm:"not null;default:0"`
+	Fill        bool      `gorm:"not null;default:false"`
+	// For fill targets once loading is over: how much was loaded, so carriers emptying while
+	// selling don't count as room to load again.
+	Loaded *int64
+}
+
+func (OperationTarget) TableName() string { return "logistics_operation_targets" }
+
+// OperationParticipant is a commander hauling for an operation: their ship cargo counts.
+type OperationParticipant struct {
+	OperationID uuid.UUID `gorm:"type:uuid;primaryKey"`
+	UserID      uuid.UUID `gorm:"type:uuid;primaryKey;index"`
+	JoinedAt    time.Time `gorm:"not null"`
+}
+
+func (OperationParticipant) TableName() string { return "logistics_participants" }
+
+// OperationCarrier is a carrier whose counted cargo counts for an operation.
+type OperationCarrier struct {
+	OperationID uuid.UUID `gorm:"type:uuid;primaryKey"`
+	CarrierID   uuid.UUID `gorm:"type:uuid;primaryKey;index"`
+	AddedByID   uuid.UUID `gorm:"type:uuid;not null"`
+	AddedAt     time.Time `gorm:"not null"`
+	// Tonnes of the hold the owner gives the operation; nil while unknown. Taken from the
+	// carrier's free space when it joins, if the owner's app reported it.
+	Space *int64
+}
+
+func (OperationCarrier) TableName() string { return "logistics_operation_carriers" }
+
+// CarrierCargo is one commodity in a carrier's hold: the owner's count, moved by the
+// purchases, sales and transfers commanders' journals report at the carrier since.
+type CarrierCargo struct {
+	CarrierID uuid.UUID `gorm:"type:uuid;primaryKey"`
+	Commodity string    `gorm:"type:varchar(64);primaryKey"`
+	Count     int64     `gorm:"not null;default:0"`
+	// When the owner last counted this commodity; changes from before then are in the count.
+	CountedAt *time.Time
+	// Journal time of the latest change (or the count). A market seen before then can't
+	// raise the count to its listed stock.
+	ChangedAt time.Time `gorm:"not null"`
+	UpdatedAt time.Time
+}
+
+func (CarrierCargo) TableName() string { return "carrier_cargo" }
+
+// CommanderCargo is a commander's ship cargo as their latest Cargo.json showed it.
+type CommanderCargo struct {
+	UserID    uuid.UUID  `gorm:"type:uuid;primaryKey"`
+	Items     CargoItems `gorm:"type:jsonb"`
+	SeenAt    time.Time  `gorm:"not null"` // journal time
+	UpdatedAt time.Time
+}
+
+func (CommanderCargo) TableName() string { return "commander_cargo" }
+
+type CargoItem struct {
+	Commodity string `json:"commodity"` // journal symbol, "steel"
+	Count     int64  `json:"count"`
+}
+
+type CargoItems []CargoItem
+
+func (c CargoItems) Value() (driver.Value, error) { return jsonValue(c) }
+func (c *CargoItems) Scan(value any) error        { return scanJSON(value, (*[]CargoItem)(c)) }
+
+func jsonValue[T any](v []T) (driver.Value, error) {
+	if v == nil {
+		return nil, nil
+	}
+	data, err := json.Marshal(v)
+	return string(data), err
+}
+
+func scanJSON[T any](value any, into *[]T) error {
+	switch data := value.(type) {
+	case nil:
+		*into = nil
+		return nil
+	case []byte:
+		return json.Unmarshal(data, into)
+	case string:
+		return json.Unmarshal([]byte(data), into)
+	default:
+		return fmt.Errorf("json column: unexpected %T", value)
+	}
+}
