@@ -5,7 +5,7 @@ import "github.com/google/uuid"
 type ChangeEmailMail struct {
 	UserID   uuid.UUID
 	Email    string
-	Nickname string
+	CmdrName string
 	Ref      string
 }
 
@@ -29,5 +29,5 @@ func (m ChangeEmailMail) GetBody(locale string) string {
 }
 
 func (m ChangeEmailMail) GetName() string {
-	return m.Nickname
+	return m.CmdrName
 }

@@ -2,6 +2,7 @@ package users
 
 import (
 	"slices"
+	"strings"
 
 	"ruehrstaat-backend/api/dtoerr"
 	"ruehrstaat-backend/auth"
@@ -38,6 +39,8 @@ func editUser(c *gin.Context) {
 		errors.ReturnWithError(c, dtoerr.InvalidDTO)
 		return
 	}
+	// Blank means unchanged, so a name of only spaces can't clear it.
+	userDTO.CmdrName = strings.TrimSpace(userDTO.CmdrName)
 
 	if userDTO.Email != "" && !current.IsAdmin {
 		errors.ReturnWithError(c, auth.ErrForbidden)
@@ -107,10 +110,6 @@ func editUser(c *gin.Context) {
 				lockedUser.EmailChangeToken = nil
 				columns = append(columns, "EmailChangeToken")
 			}
-		}
-		if userDTO.Nickname != "" {
-			lockedUser.Nickname = userDTO.Nickname
-			columns = append(columns, "Nickname")
 		}
 		if userDTO.CmdrName != "" {
 			lockedUser.CmdrName = userDTO.CmdrName

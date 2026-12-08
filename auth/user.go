@@ -54,7 +54,7 @@ func DeleteEmailChangeTokenReference(value string) {
 }
 
 func buildChangeEmailConfirmationMail(user *entities.User, newEmail string, ref string) (string, mails.ChangeEmailMail) {
-	return newEmail, mails.ChangeEmailMail{UserID: user.ID, Email: newEmail, Nickname: user.Nickname, Ref: ref}
+	return newEmail, mails.ChangeEmailMail{UserID: user.ID, Email: newEmail, CmdrName: user.CmdrName, Ref: ref}
 }
 
 func mailLocaleForUser(user *entities.User) string {
@@ -144,8 +144,13 @@ func isDuplicateEmailError(err error) bool {
 	return strings.Contains(msg, "duplicate key") && strings.Contains(msg, "email")
 }
 
-func Register(c *gin.Context, email string, password string, nickname string, cmdrName string, asAdmin bool) *errors.RstError {
+func Register(c *gin.Context, email string, password string, cmdrName string, asAdmin bool) *errors.RstError {
 	email = NormalizeEmail(email)
+	// The CMDR name is the only name an account has: the roster, carriers and mails show it.
+	cmdrName = strings.TrimSpace(cmdrName)
+	if cmdrName == "" {
+		return ErrCmdrNameRequired
+	}
 	if err := checkRegistrationRateLimit(c.Request.Context(), email); err != nil {
 		logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventRegistrationRateLimit, Email: email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "rate_limited"})
 		return err
@@ -180,7 +185,7 @@ func Register(c *gin.Context, email string, password string, nickname string, cm
 			return err
 		}
 
-		user = &entities.User{ID: uuid.New(), Email: email, Password: string(hashed), Nickname: nickname, CmdrName: cmdrName, IsAdmin: asAdmin, IsActivated: asAdmin}
+		user = &entities.User{ID: uuid.New(), Email: email, Password: string(hashed), CmdrName: cmdrName, IsAdmin: asAdmin, IsActivated: asAdmin}
 		if !asAdmin {
 			var genErr *errors.RstError
 			activationToken, genErr = generateCustomToken(user.ID.String(), "Ruehrstaat-Squadron Account Activation", 72)
@@ -260,7 +265,7 @@ func suppressCommittedMailFailure(c *gin.Context, err *errors.RstError) *errors.
 
 func sendActivationMail(user *entities.User, token string) *errors.RstError {
 	ref := createFrontendTokenReference(activationLinkRefCategory, token)
-	return mailer.SendMailGraceful(user.Email, mails.ActivationMail{UserID: user.ID, Email: user.Email, Ref: ref}, mailLocaleForUser(user))
+	return mailer.SendMailGraceful(user.Email, mails.ActivationMail{UserID: user.ID, Email: user.Email, CmdrName: user.CmdrName, Ref: ref}, mailLocaleForUser(user))
 }
 
 func GenerateActivationToken(c *gin.Context, user *entities.User) *errors.RstError {
@@ -340,7 +345,7 @@ func GenerateResetPasswordToken(c *gin.Context, user *entities.User) *errors.Rst
 
 	logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventPasswordResetRequest, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: true})
 	ref := createFrontendTokenReference(passwordResetLinkRefCategory, token)
-	if err := mailer.SendMailGraceful(user.Email, mails.PasswordResetMail{UserID: user.ID, Totp: user.HasTwoFactor(), Nickname: user.Nickname, Ref: ref}, mailLocaleForUser(user)); err != nil {
+	if err := mailer.SendMailGraceful(user.Email, mails.PasswordResetMail{UserID: user.ID, Totp: user.HasTwoFactor(), CmdrName: user.CmdrName, Ref: ref}, mailLocaleForUser(user)); err != nil {
 		logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventPasswordResetFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "mail_send_failed"})
 		return suppressCommittedMailFailure(c, err)
 	}
@@ -541,7 +546,7 @@ func GenerateEmailChangeToken(c *gin.Context, user *entities.User) *errors.RstEr
 	}
 
 	ref := createFrontendTokenReference(emailChangeLinkRefCategory, token)
-	return mailer.SendMailGraceful(user.Email, mails.ChangeEmailMail{UserID: user.ID, Email: user.Email, Nickname: user.Nickname, Ref: ref}, mailLocaleForUser(user))
+	return mailer.SendMailGraceful(user.Email, mails.ChangeEmailMail{UserID: user.ID, Email: user.Email, CmdrName: user.CmdrName, Ref: ref}, mailLocaleForUser(user))
 }
 
 func InitiateEmailChange(c *gin.Context, user *entities.User, newEmail string, password string, otp *string) *errors.RstError {

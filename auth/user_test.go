@@ -36,3 +36,15 @@ func TestSuppressCommittedMailFailure(t *testing.T) {
 		}
 	})
 }
+
+func TestRegisterRequiresCmdrName(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, name := range []string{"", "   "} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest("POST", "/v1/auth/register", nil)
+		if got := Register(ctx, "cmdr@example.com", "Str0ng!Password", name, false); got != ErrCmdrNameRequired {
+			t.Fatalf("Register(cmdrName=%q) = %v, want ErrCmdrNameRequired", name, got)
+		}
+	}
+}

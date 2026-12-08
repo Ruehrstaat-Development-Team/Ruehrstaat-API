@@ -39,6 +39,7 @@ var (
 	ErrInvalidFido2Ceremony    = errors.New(1019, *ErrPackageAuth, 400, "", "Invalid FIDO2 ceremony")
 	ErrInvalidSquadronRank     = errors.New(1020, *ErrPackageAuth, 400, "", "Invalid squadron rank")
 	ErrInvalidAltCmdrNames     = errors.New(1021, *ErrPackageAuth, 400, "", "Invalid other commander names")
+	ErrCmdrNameRequired        = errors.New(1022, *ErrPackageAuth, 400, "", "CMDR name is required")
 
 	ErrInvalidSigningMethod = errors.New(1901, *ErrPackageAuth, 500, "", "Invalid signing method")
 

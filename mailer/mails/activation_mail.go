@@ -5,7 +5,7 @@ import "github.com/google/uuid"
 type ActivationMail struct {
 	UserID   uuid.UUID
 	Email    string
-	Nickanme string
+	CmdrName string
 	Ref      string
 }
 
@@ -29,5 +29,5 @@ func (m ActivationMail) GetBody(locale string) string {
 }
 
 func (m ActivationMail) GetName() string {
-	return m.Nickanme
+	return m.CmdrName
 }

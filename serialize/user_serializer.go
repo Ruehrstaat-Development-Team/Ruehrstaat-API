@@ -22,7 +22,6 @@ func (s *UserSerializer) Serialize(user entities.User) interface{} {
 	obj := &JsonObj{
 		"id":               user.ID,
 		"email":            user.Email,
-		"nickname":         user.Nickname,
 		"cmdrName":         user.CmdrName,
 		"altCmdrNames":     user.AltCmdrNameList(),
 		"isActivated":      user.IsActivated,

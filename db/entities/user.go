@@ -49,7 +49,6 @@ type User struct {
 	// Basic user information
 	ID       uuid.UUID `gorm:"type:uuid;default:uuid_generate_v4();primaryKey"`
 	Email    string    `gorm:"type:varchar(255);unique;not null;index"`
-	Nickname string    `gorm:"type:varchar(255);not null"`
 	CmdrName string    `gorm:"type:varchar(255);not null"`
 	Password string    `gorm:"type:varchar(255);not null"`
 	IsAdmin  bool      `gorm:"type:boolean;default:false;index"`

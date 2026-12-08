@@ -6,7 +6,7 @@ type PasswordResetMail struct {
 	UserID   uuid.UUID
 	Totp     bool
 	Email    string
-	Nickname string
+	CmdrName string
 	Ref      string
 }
 
@@ -30,5 +30,5 @@ func (m PasswordResetMail) GetBody(locale string) string {
 }
 
 func (m PasswordResetMail) GetName() string {
-	return m.Nickname
+	return m.CmdrName
 }

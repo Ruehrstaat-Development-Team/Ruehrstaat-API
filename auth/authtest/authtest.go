@@ -41,7 +41,7 @@ func Setup(t *testing.T) *entities.User {
 	db.DB = database
 
 	for _, statement := range []string{
-		"CREATE TABLE users (id TEXT PRIMARY KEY, nickname TEXT, cmdr_name TEXT, is_activated BOOLEAN NOT NULL, is_banned BOOLEAN NOT NULL, is_admin BOOLEAN NOT NULL DEFAULT false, deleted_at DATETIME)",
+		"CREATE TABLE users (id TEXT PRIMARY KEY, cmdr_name TEXT, is_activated BOOLEAN NOT NULL, is_banned BOOLEAN NOT NULL, is_admin BOOLEAN NOT NULL DEFAULT false, deleted_at DATETIME)",
 		"CREATE TABLE refresh_tokens (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, token TEXT NOT NULL DEFAULT '', token_hash TEXT, is_revoked BOOLEAN NOT NULL DEFAULT false, created_at DATETIME, updated_at DATETIME, last_used_at DATETIME, expires_at DATETIME NOT NULL, auth_time DATETIME, client_ip TEXT, user_agent TEXT, device_name TEXT, country TEXT, region TEXT, city TEXT, session_type TEXT NOT NULL DEFAULT 'browser')",
 		"CREATE TABLE access_token_jtis (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, session_id TEXT NOT NULL, jti_hash TEXT NOT NULL, expires_at DATETIME NOT NULL, created_at DATETIME)",
 	} {
@@ -50,8 +50,8 @@ func Setup(t *testing.T) *entities.User {
 		}
 	}
 
-	user := &entities.User{ID: uuid.New(), Nickname: "Tester", CmdrName: "Test Cmdr", IsActivated: true}
-	if err := database.Exec("INSERT INTO users (id, nickname, cmdr_name, is_activated, is_banned) VALUES (?, ?, ?, true, false)", user.ID, user.Nickname, user.CmdrName).Error; err != nil {
+	user := &entities.User{ID: uuid.New(), CmdrName: "Test Cmdr", IsActivated: true}
+	if err := database.Exec("INSERT INTO users (id, cmdr_name, is_activated, is_banned) VALUES (?, ?, true, false)", user.ID, user.CmdrName).Error; err != nil {
 		t.Fatalf("failed to insert user: %v", err)
 	}
 

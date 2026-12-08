@@ -68,7 +68,7 @@ func newWorld(t *testing.T) *world {
 	hauler := &entities.User{ID: uuid.New(), CmdrName: "Hauler"}
 	outside := &entities.User{ID: uuid.New(), CmdrName: "Stranger"}
 	for _, u := range []*entities.User{hauler, outside} {
-		if err := db.DB.Exec("INSERT INTO users (id, nickname, cmdr_name, is_activated, is_banned) VALUES (?, ?, ?, true, false)", u.ID, u.CmdrName, u.CmdrName).Error; err != nil {
+		if err := db.DB.Exec("INSERT INTO users (id, cmdr_name, is_activated, is_banned) VALUES (?, ?, true, false)", u.ID, u.CmdrName).Error; err != nil {
 			t.Fatal(err)
 		}
 	}

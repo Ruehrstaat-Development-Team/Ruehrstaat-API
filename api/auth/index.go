@@ -208,8 +208,8 @@ func register(c *gin.Context) {
 		return
 	}
 
-	err := auth.Register(c, dto.Email, dto.Password, dto.Nickname, dto.CmdrName, false)
-	if err == auth.ErrInvalidEmail || err == auth.ErrEmailTaken || err == auth.ErrPasswordTooWeak || err == auth.ErrRegistrationRateLimited {
+	err := auth.Register(c, dto.Email, dto.Password, dto.CmdrName, false)
+	if err == auth.ErrInvalidEmail || err == auth.ErrEmailTaken || err == auth.ErrPasswordTooWeak || err == auth.ErrRegistrationRateLimited || err == auth.ErrCmdrNameRequired {
 		errors.ReturnWithError(c, err)
 		return
 	}

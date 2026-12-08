@@ -312,7 +312,7 @@ func errorLogger() gin.HandlerFunc {
 						scope.SetExtra("clientIP", c.ClientIP())
 
 						if user := auth.Extract(c); user != nil {
-							scope.SetUser(sentry.User{ID: user.ID.String(), Email: user.Email, IPAddress: c.ClientIP(), Username: fmt.Sprintf("%s/%s", user.Nickname, user.CmdrName)})
+							scope.SetUser(sentry.User{ID: user.ID.String(), Email: user.Email, IPAddress: c.ClientIP(), Username: user.CmdrName})
 						}
 
 						level := sentry.LevelWarning

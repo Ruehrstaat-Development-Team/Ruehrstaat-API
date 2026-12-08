@@ -4,7 +4,6 @@ import "ruehrstaat-backend/db/entities"
 
 type editUserBody struct {
 	Email    string `json:"email"`
-	Nickname string `json:"nickname"`
 	CmdrName string `json:"cmdrName"`
 	// The other Elite accounts; replaces the list when given.
 	AltCmdrNames *[]string `json:"altCmdrNames"`
@@ -42,7 +41,6 @@ type confirmEmailChangeBody struct {
 
 type adminCreateUserBody struct {
 	Email    string `json:"email" binding:"required"`
-	Nickname string `json:"nickname" binding:"required"`
 	CmdrName string `json:"cmdrName" binding:"required"`
 	Password string `json:"password" binding:"required"`
 

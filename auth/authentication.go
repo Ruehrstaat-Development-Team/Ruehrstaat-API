@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/http"
 	"ruehrstaat-backend/cache"
@@ -751,7 +750,7 @@ func Extract(ctx *gin.Context) *entities.User {
 func addUserToSentry(user *entities.User, ctx *gin.Context) {
 	hub := sentry.GetHubFromContext(ctx.Request.Context())
 	if hub != nil {
-		hub.Scope().SetUser(sentry.User{ID: user.ID.String(), Email: user.Email, IPAddress: ctx.ClientIP(), Username: fmt.Sprintf("%s/%s", user.Nickname, user.CmdrName)})
+		hub.Scope().SetUser(sentry.User{ID: user.ID.String(), Email: user.Email, IPAddress: ctx.ClientIP(), Username: user.CmdrName})
 	}
 }
 

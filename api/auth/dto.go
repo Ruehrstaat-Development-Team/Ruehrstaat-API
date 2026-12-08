@@ -3,7 +3,6 @@ package auth
 type registerBody struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
-	Nickname string `json:"nickname"`
 	CmdrName string `json:"cmdrName"`
 }
 
