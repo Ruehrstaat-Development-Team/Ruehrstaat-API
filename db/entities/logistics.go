@@ -144,6 +144,8 @@ type LogisticsOperation struct {
 	// The destination station's market, from the first participant's sale there that matched
 	// it by name; later sales match by this.
 	DestinationMarketID *int64 `gorm:"index"`
+	// A community goal operation's goal, once someone's app has reported it.
+	GoalID *int64 `gorm:"index"`
 	// When the event runs (a holiday, a goal's deadline); both optional.
 	WindowStart *time.Time
 	WindowEnd   *time.Time
@@ -172,6 +174,40 @@ type LogisticsSale struct {
 }
 
 func (LogisticsSale) TableName() string { return "logistics_sales" }
+
+// CommunityGoal is a community goal as the newest report of a commander's app had it. The
+// journal names its station only by name and doesn't say which commodities it takes.
+type CommunityGoal struct {
+	ID           int64  `gorm:"primaryKey;autoIncrement:false"` // the game's CGID
+	Title        string `gorm:"type:varchar(200);not null"`
+	System       string `gorm:"type:varchar(128);not null;default:''"`
+	Station      string `gorm:"type:varchar(128);not null;default:''"`
+	Expiry       *time.Time
+	Complete     bool   `gorm:"not null;default:false"`
+	Total        int64  `gorm:"not null;default:0"` // all commanders' contributions
+	Contributors int64  `gorm:"not null;default:0"`
+	TopTier      string `gorm:"type:varchar(32);not null;default:''"`
+	TierReached  string `gorm:"type:varchar(32);not null;default:''"`
+	// Journal time of the report these figures come from.
+	SeenAt time.Time `gorm:"not null;index"`
+}
+
+func (CommunityGoal) TableName() string { return "community_goals" }
+
+// CommunityGoalPlayer is a commander's part in a community goal, from their own app.
+type CommunityGoalPlayer struct {
+	GoalID       int64     `gorm:"primaryKey;autoIncrement:false"`
+	UserID       uuid.UUID `gorm:"type:uuid;primaryKey"`
+	Contribution int64     `gorm:"not null;default:0"`
+	// The band they are in (75: the top 75 %), or in the top ranks of TopRankSize commanders.
+	Percentile  int64     `gorm:"not null;default:0"`
+	TopRankSize int64     `gorm:"not null;default:0"`
+	InTopRank   bool      `gorm:"not null;default:false"`
+	Bonus       int64     `gorm:"not null;default:0"` // their reward at the tier reached
+	SeenAt      time.Time `gorm:"not null"`
+}
+
+func (CommunityGoalPlayer) TableName() string { return "community_goal_players" }
 
 // PhaseChange is one step of an operation, for its phase track.
 type PhaseChange struct {

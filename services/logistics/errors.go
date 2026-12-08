@@ -22,11 +22,13 @@ var (
 	ErrInvalidPhase       = errors.New(1008, *ErrPackageLogistics, 400, "", "This operation has no such phase")
 	ErrInvalidWindow      = errors.New(1009, *ErrPackageLogistics, 400, "", "The event must end after it starts")
 	ErrInvalidTarget      = errors.New(1010, *ErrPackageLogistics, 400, "", "Give an amount or choose \"as much as possible\"")
+	ErrNotGoalOperation   = errors.New(1011, *ErrPackageLogistics, 400, "", "Only community goal operations deliver to a community goal")
 
 	ErrOperationNotFound = errors.New(2001, *ErrPackageLogistics, 404, "", "Operation not found")
 	ErrSiteNotFound      = errors.New(2002, *ErrPackageLogistics, 404, "", "Nobody has docked at this construction site with the desktop app yet")
 	ErrCarrierNotFound   = errors.New(2003, *ErrPackageLogistics, 404, "", "Carrier not found")
 	ErrCarrierNotJoined  = errors.New(2004, *ErrPackageLogistics, 404, "", "The carrier isn't part of this operation")
+	ErrGoalNotFound      = errors.New(2005, *ErrPackageLogistics, 404, "", "No member's desktop app has reported this community goal yet")
 
 	ErrMembersOnly     = errors.New(4001, *ErrPackageLogistics, 403, "", "Only squadron members can take part in logistics operations")
 	ErrNotLead         = errors.New(4002, *ErrPackageLogistics, 403, "", "Only the operation's creator and staff can change it")

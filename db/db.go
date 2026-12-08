@@ -81,6 +81,8 @@ func Initialize() error {
 			&entities.OperationParticipant{},
 			&entities.OperationCarrier{},
 			&entities.LogisticsSale{},
+			&entities.CommunityGoal{},
+			&entities.CommunityGoalPlayer{},
 			&entities.CarrierCargo{},
 			&entities.CommanderCargo{},
 		)

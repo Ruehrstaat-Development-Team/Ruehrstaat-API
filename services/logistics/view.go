@@ -90,6 +90,40 @@ type ParticipantView struct {
 	// What their app reported selling at the destination: tonnes and credits.
 	Sold    int64 `json:"sold"`
 	Credits int64 `json:"credits"`
+	// Their part in the operation's community goal; nil when their app hasn't reported it.
+	Goal *GoalPlayerView `json:"goal"`
+}
+
+// GoalView is a community goal as the newest report from a member's app had it.
+type GoalView struct {
+	ID           int64      `json:"id"`
+	Title        string     `json:"title"`
+	System       string     `json:"system"`
+	Station      string     `json:"station"`
+	Expiry       *time.Time `json:"expiry"`
+	Complete     bool       `json:"complete"`
+	Total        int64      `json:"total"`
+	Contributors int64      `json:"contributors"`
+	TopTier      string     `json:"topTier"`
+	TierReached  string     `json:"tierReached"`
+	SeenAt       time.Time  `json:"seenAt"`
+}
+
+func NewGoalView(g entities.CommunityGoal) GoalView {
+	return GoalView{
+		ID: g.ID, Title: g.Title, System: g.System, Station: g.Station, Expiry: g.Expiry, Complete: g.Complete,
+		Total: g.Total, Contributors: g.Contributors, TopTier: g.TopTier, TierReached: g.TierReached, SeenAt: g.SeenAt,
+	}
+}
+
+// GoalPlayerView is a commander's part in a community goal.
+type GoalPlayerView struct {
+	Contribution int64     `json:"contribution"`
+	Percentile   int64     `json:"percentile"`
+	TopRankSize  int64     `json:"topRankSize"`
+	InTopRank    bool      `json:"inTopRank"`
+	Bonus        int64     `json:"bonus"`
+	SeenAt       time.Time `json:"seenAt"`
 }
 
 // JumpView is a carrier jump that is scheduled and hasn't departed yet.
@@ -170,13 +204,16 @@ type OperationView struct {
 	Status        entities.OperationStatus  `json:"status"`
 	Site          *SiteView                 `json:"site"`
 	SiteMarketID  *string                   `json:"siteMarketId"`
-	CreatedBy     *UserRef                  `json:"createdBy"`
-	CreatedAt     time.Time                 `json:"createdAt"`
-	UpdatedAt     time.Time                 `json:"updatedAt"`
-	Targets       []TargetView              `json:"targets"`
-	Totals        Totals                    `json:"totals"`
-	Participants  []ParticipantView         `json:"participants"`
-	Carriers      []CarrierView             `json:"carriers"`
+	// A community goal operation's goal; nil until one is linked and reported.
+	Goal         *GoalView         `json:"goal"`
+	GoalID       *int64            `json:"goalId"`
+	CreatedBy    *UserRef          `json:"createdBy"`
+	CreatedAt    time.Time         `json:"createdAt"`
+	UpdatedAt    time.Time         `json:"updatedAt"`
+	Targets      []TargetView      `json:"targets"`
+	Totals       Totals            `json:"totals"`
+	Participants []ParticipantView `json:"participants"`
+	Carriers     []CarrierView     `json:"carriers"`
 	// For the viewer.
 	Joined       bool `json:"joined"`
 	CanEdit      bool `json:"canEdit"`
@@ -243,11 +280,36 @@ func LoadMany(tx *gorm.DB, operations []entities.LogisticsOperation, viewer *ent
 
 func loadMany(tx *gorm.DB, operations []entities.LogisticsOperation, viewer *entities.User, now time.Time) ([]OperationView, error) {
 	ids := make([]uuid.UUID, 0, len(operations))
-	var siteIDs []int64
+	var siteIDs, goalIDs []int64
 	for _, op := range operations {
 		ids = append(ids, op.ID)
 		if op.SiteMarketID != nil {
 			siteIDs = append(siteIDs, *op.SiteMarketID)
+		}
+		if op.GoalID != nil {
+			goalIDs = append(goalIDs, *op.GoalID)
+		}
+	}
+	goals := map[int64]entities.CommunityGoal{}
+	type playerKey struct {
+		goal int64
+		user uuid.UUID
+	}
+	players := map[playerKey]entities.CommunityGoalPlayer{}
+	if len(goalIDs) > 0 {
+		var rows []entities.CommunityGoal
+		if err := tx.Where("id IN ?", goalIDs).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, g := range rows {
+			goals[g.ID] = g
+		}
+		var parts []entities.CommunityGoalPlayer
+		if err := tx.Where("goal_id IN ?", goalIDs).Find(&parts).Error; err != nil {
+			return nil, err
+		}
+		for _, p := range parts {
+			players[playerKey{p.GoalID, p.UserID}] = p
 		}
 	}
 
@@ -418,6 +480,13 @@ func loadMany(tx *gorm.DB, operations []entities.LogisticsOperation, viewer *ent
 		}
 		v.CanMovePhase = CanMovePhase(viewer, &op, owners)
 		v.DestinationSeen = op.DestinationMarketID != nil
+		v.GoalID = op.GoalID
+		if op.GoalID != nil {
+			if g, ok := goals[*op.GoalID]; ok {
+				gv := NewGoalView(g)
+				v.Goal = &gv
+			}
+		}
 
 		// Sales count for the types that sell; a type changed since keeps them stored.
 		sold := map[string]int64{}
@@ -454,6 +523,13 @@ func loadMany(tx *gorm.DB, operations []entities.LogisticsOperation, viewer *ent
 				pv.CargoSeenAt = &seen
 			}
 			pv.Sold, pv.Credits = byUser[part.UserID].sold, byUser[part.UserID].credits
+			if op.GoalID != nil {
+				if p, ok := players[playerKey{*op.GoalID, part.UserID}]; ok {
+					pv.Goal = &GoalPlayerView{
+						Contribution: p.Contribution, Percentile: p.Percentile, TopRankSize: p.TopRankSize, InTopRank: p.InTopRank, Bonus: p.Bonus, SeenAt: p.SeenAt,
+					}
+				}
+			}
 			v.Participants = append(v.Participants, pv)
 			if viewer != nil && part.UserID == viewer.ID {
 				v.Joined = true

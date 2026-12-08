@@ -60,7 +60,8 @@ func newWorld(t *testing.T) *world {
 		}
 	}
 	if err := db.DB.AutoMigrate(&entities.ConstructionSite{}, &entities.LogisticsOperation{}, &entities.OperationTarget{},
-		&entities.OperationParticipant{}, &entities.OperationCarrier{}, &entities.CarrierCargo{}, &entities.CommanderCargo{}, &entities.LogisticsSale{}); err != nil {
+		&entities.OperationParticipant{}, &entities.OperationCarrier{}, &entities.CarrierCargo{}, &entities.CommanderCargo{}, &entities.LogisticsSale{},
+		&entities.CommunityGoal{}, &entities.CommunityGoalPlayer{}); err != nil {
 		t.Fatal(err)
 	}
 

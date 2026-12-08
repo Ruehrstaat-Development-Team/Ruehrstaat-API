@@ -29,11 +29,13 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	group.DELETE("/operations/:id/carriers/:carrierId", removeCarrier)
 	group.GET("/operations/:id/live", liveOperation)
 	group.GET("/sites", listSites)
+	group.GET("/goals", listGoals)
 
 	// Desktop app: any signed-in commander reports what their journal shows.
 	group.PUT("/connector/depot", connectorDepot)
 	group.PUT("/connector/cargo", connectorCargo)
 	group.PUT("/connector/sale", connectorSale)
+	group.PUT("/connector/goals", connectorGoals)
 
 	// The paths desktop apps from before the rename still use.
 	old := api.Group("/colonisation")

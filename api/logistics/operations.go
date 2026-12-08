@@ -48,8 +48,10 @@ type createOperationBody struct {
 	Notes         string                 `json:"notes" binding:"max=4000"`
 	// Colonisation: a construction site someone has docked at with the app; its requirements
 	// are used.
-	SiteMarketID string        `json:"siteMarketId" binding:"max=20"`
-	Targets      []targetInput `json:"targets" binding:"max=200,dive"`
+	SiteMarketID string `json:"siteMarketId" binding:"max=20"`
+	// Community goal: a goal a member's app reported; its station, system and end are used.
+	GoalID  *int64        `json:"goalId" binding:"omitempty,min=1"`
+	Targets []targetInput `json:"targets" binding:"max=200,dive"`
 }
 
 type updateOperationBody struct {
@@ -63,8 +65,10 @@ type updateOperationBody struct {
 	Notes  *string                   `json:"notes" binding:"omitempty,max=4000"`
 	Status *entities.OperationStatus `json:"status"`
 	// "" unlinks the site.
-	SiteMarketID *string        `json:"siteMarketId" binding:"omitempty,max=20"`
-	Targets      *[]targetInput `json:"targets" binding:"omitempty,max=200,dive"`
+	SiteMarketID *string `json:"siteMarketId" binding:"omitempty,max=20"`
+	// 0 unlinks the community goal.
+	GoalID  *int64         `json:"goalId" binding:"omitempty,min=0"`
+	Targets *[]targetInput `json:"targets" binding:"omitempty,max=200,dive"`
 }
 
 type phaseBody struct {
@@ -175,6 +179,20 @@ func parseWindow(in *windowInput) (start, end *time.Time, err *errors.RstError) 
 	return start, end, nil
 }
 
+// applyGoal points an operation at a community goal: its station and system unless typed in,
+// and its end unless an end is set.
+func applyGoal(op *entities.LogisticsOperation, goal *entities.CommunityGoal) {
+	op.GoalID = &goal.ID
+	if op.Station == "" && op.System == "" {
+		op.Station, op.System = goal.Station, goal.System
+		op.DestinationMarketID = nil
+	}
+	if op.WindowEnd == nil && goal.Expiry != nil {
+		end := *goal.Expiry
+		op.WindowEnd = &end
+	}
+}
+
 func findSite(c *gin.Context, value string) (*entities.ConstructionSite, bool) {
 	id, ok := parseMarketID(value)
 	if !ok {
@@ -282,6 +300,25 @@ func createOperation(c *gin.Context) {
 		}
 		if op.Station == "" {
 			op.Station = site.Name
+		}
+	}
+	if body.GoalID != nil {
+		if body.Type != entities.OperationCommunityGoal {
+			errors.ReturnWithError(c, logistics.ErrNotGoalOperation)
+			return
+		}
+		goal, failure, dbErr := findGoal(db.DB, *body.GoalID)
+		if dbErr != nil {
+			internal(c, dbErr)
+			return
+		}
+		if failure != nil {
+			errors.ReturnWithError(c, failure)
+			return
+		}
+		applyGoal(&op, goal)
+		if strings.TrimSpace(name) == "" {
+			name = goal.Title
 		}
 	}
 	if op.Name, err = cleanName(name); err != nil {
@@ -406,6 +443,26 @@ func updateOperation(c *gin.Context) {
 				op.SiteMarketID = &site.MarketID
 			}
 		}
+		if body.GoalID != nil {
+			if *body.GoalID == 0 {
+				op.GoalID = nil
+			} else if op.Type != entities.OperationCommunityGoal {
+				failure = logistics.ErrNotGoalOperation
+				return nil
+			} else {
+				goal, notFound, err := findGoal(tx, *body.GoalID)
+				if err != nil {
+					return err
+				}
+				if notFound != nil {
+					failure = notFound
+					return nil
+				}
+				if op.GoalID == nil || *op.GoalID != goal.ID {
+					applyGoal(op, goal)
+				}
+			}
+		}
 		if body.Targets != nil {
 			targets, err := parseTargets(op.ID, *body.Targets)
 			if err != nil {
@@ -433,7 +490,7 @@ func updateOperation(c *gin.Context) {
 				}
 			}
 		}
-		return tx.Model(op).Select("Name", "System", "Station", "SourceSystem", "SourceStation", "DestinationMarketID", "WindowStart", "WindowEnd", "Notes", "Status", "SiteMarketID", "UpdatedAt").Updates(op).Error
+		return tx.Model(op).Select("Name", "System", "Station", "SourceSystem", "SourceStation", "DestinationMarketID", "GoalID", "WindowStart", "WindowEnd", "Notes", "Status", "SiteMarketID", "UpdatedAt").Updates(op).Error
 	})
 	if txErr != nil {
 		internal(c, txErr)
