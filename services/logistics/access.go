@@ -2,6 +2,7 @@ package logistics
 
 import (
 	"ruehrstaat-backend/db/entities"
+	carriers "ruehrstaat-backend/services/carrier"
 
 	"github.com/google/uuid"
 )
@@ -38,5 +39,5 @@ func CanMovePhase(user *entities.User, op *entities.LogisticsOperation, carrierO
 // CanManageCarrier: a carrier is added to or removed from operations, and its space set, by
 // its owner or an admin; the operation's creator and staff may remove it too.
 func CanManageCarrier(user *entities.User, carrier *entities.Carrier) bool {
-	return user != nil && (user.IsAdmin || (carrier.OwnerID != nil && *carrier.OwnerID == user.ID))
+	return carriers.CanManageCarrier(user, carrier)
 }

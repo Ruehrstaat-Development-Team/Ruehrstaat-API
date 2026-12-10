@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"ruehrstaat-backend/api/live"
 	"ruehrstaat-backend/services/logistics"
 )
 
@@ -18,8 +19,8 @@ func TestLiveStreamSaysWhenToLookAgain(t *testing.T) {
 	project := w.ok(w.web(w.owner, http.MethodPost, "/logistics/operations", `{"siteMarketId":"3960461314"}`))
 	id := project["id"].(string)
 
-	defer func(f, p, c time.Duration) { streamFor, pingEvery, coalesce = f, p, c }(streamFor, pingEvery, coalesce)
-	streamFor, pingEvery, coalesce = 2*time.Second, 300*time.Millisecond, 50*time.Millisecond
+	defer func(f, p, c time.Duration) { live.StreamFor, live.PingEvery, live.Coalesce = f, p, c }(live.StreamFor, live.PingEvery, live.Coalesce)
+	live.StreamFor, live.PingEvery, live.Coalesce = 2*time.Second, 300*time.Millisecond, 50*time.Millisecond
 
 	server := httptest.NewServer(w.router)
 	defer server.Close()

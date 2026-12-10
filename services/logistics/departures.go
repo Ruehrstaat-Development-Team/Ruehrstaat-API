@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"ruehrstaat-backend/db/entities"
+	"ruehrstaat-backend/services/live"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -17,16 +18,24 @@ import (
 // departureTick is how often the watcher looks for jumps that have just departed.
 const departureTick = 5 * time.Second
 
+// CarrierListener is told that a carrier changed (as NotifyCarrier is).
+type CarrierListener func(ctx context.Context, tx *gorm.DB, carrierID uuid.UUID)
+
+// alsoNotify are told of departures besides the operations (the timetables).
+var alsoNotify []CarrierListener
+
 // StartDepartureWatch notifies the operations of every carrier whose scheduled jump departs,
-// until Close. Each API instance runs one; a second notice only reloads a page once more.
-func StartDepartureWatch(database *gorm.DB) {
+// and the listeners given, until Close. Each API instance runs one; a second notice only
+// reloads a page once more.
+func StartDepartureWatch(database *gorm.DB, also ...CarrierListener) {
+	alsoNotify = also
 	go func() {
 		ticker := time.NewTicker(departureTick)
 		defer ticker.Stop()
 		since := time.Now()
 		for {
 			select {
-			case <-closing:
+			case <-live.Closing():
 				return
 			case <-ticker.C:
 				since = notifyDepartures(database, since, time.Now())
@@ -49,6 +58,9 @@ func notifyDepartures(database *gorm.DB, since, now time.Time) time.Time {
 	}
 	for _, id := range ids {
 		NotifyCarrier(ctx, database, id)
+		for _, listener := range alsoNotify {
+			listener(ctx, database, id)
+		}
 	}
 	return now
 }
