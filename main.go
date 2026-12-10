@@ -5,10 +5,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
-	"os/signal"
 	"ruehrstaat-backend/api"
 	"ruehrstaat-backend/auth"
 	"ruehrstaat-backend/auth/discord"
@@ -21,6 +21,7 @@ import (
 	"ruehrstaat-backend/services/media"
 	"ruehrstaat-backend/services/moria"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,14 +31,14 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
 	_ "github.com/joho/godotenv/autoload"
+	"github.com/sevenitynet/octanox"
+	"github.com/sevenitynet/octanox/hook"
 )
 
 var log = logging.Logger{Package: "main"}
 var useSentry = false
 
 func main() {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
 	log.Println("Launching: " + constants.APP_NAME + " v" + constants.APP_VERSION)
 	log.Println("Starting up...")
 
@@ -46,43 +47,38 @@ func main() {
 	if err != nil {
 		log.Println("Couldn't load .env file")
 	}
+	setOctanoxEnvDefaults()
 
-	server, err := setup()
+	app, err := setup()
 	if err != nil {
 		log.Printf("Startup failed: %v", err)
 		panic(err)
 	}
 
-	serverErr := make(chan error, 1)
-	go func() {
-		serverErr <- server.ListenAndServe()
-	}()
-
-	select {
-	case <-ctx.Done():
-		log.Println("Shutdown signal received")
-	case err := <-serverErr:
-		if err != nil && err != http.ErrServerClosed {
-			panic(err)
-		}
-		return
-	}
-
-	if os.Getenv("CRON") == "true" {
-		log.Println("Shutting down cron system...")
-		//cron.StopCron()
-	}
-
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer shutdownCancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		log.Printf("Shutdown error: %v", err)
-	}
+	// Blocks until SIGINT or SIGTERM, then drains the server and runs the shutdown hooks.
+	app.Run()
 
 	log.Println("Shutdown complete")
 }
 
-func setup() (*http.Server, error) {
+// setOctanoxEnvDefaults keeps existing deployments working without new env vars: octanox reads
+// its CORS origins and listen port from its own variables.
+func setOctanoxEnvDefaults() {
+	if os.Getenv("NOX__CORS_ALLOWED_ORIGINS") == "" {
+		// Same parsing the previous CORS middleware used: "*" alone means any origin, otherwise
+		// each entry is reduced to scheme://host so a configured path or trailing slash still matches.
+		origins := slices.Sorted(maps.Keys(auth.AllowedOriginsFromEnv("CORS_ALLOWED_ORIGINS")))
+		if strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS")) == "*" {
+			origins = []string{"*"}
+		}
+		os.Setenv("NOX__CORS_ALLOWED_ORIGINS", strings.Join(origins, ","))
+	}
+	if os.Getenv("PORT") == "" {
+		os.Setenv("PORT", "8000")
+	}
+}
+
+func setup() (*octanox.Instance, error) {
 	log.Println("Startup phase: sentry")
 	sentryEnv := getSentryEnv()
 	sentryDSN := os.Getenv("SENTRY_DSN")
@@ -156,23 +152,25 @@ func setup() (*http.Server, error) {
 	}
 
 	log.Println("Startup phase: http server")
-	r := gin.New()
+	// octanox's own chain (body deadline, CORS, CSP, request log, recovery) runs first; Sentry
+	// and our recovery are added after it so they stay inner and keep the request scope.
+	app := octanox.New()
+	app.SetShutdownTimeout(5 * time.Second)
+	app.ExtraCORSHeaders([]string{"X-RST-User-Id", "X-RST-Token", "X-RST-Client-Id", "X-RST-Client-Secret", auth.JournalCommanderHeader}, nil)
 	trustedProxies, trustedProxyErr := auth.TrustedProxiesFromEnv()
 	if trustedProxyErr != nil {
 		return nil, fmt.Errorf("startup phase http server: %w", trustedProxyErr)
 	}
-	if err := r.SetTrustedProxies(trustedProxies); err != nil {
+	if err := app.Gin.SetTrustedProxies(trustedProxies); err != nil {
 		return nil, fmt.Errorf("startup phase http server: %w", err)
 	}
 	if useSentry {
-		r.Use(sentrygin.New(sentrygin.Options{Repanic: true}))
+		app.Gin.Use(sentrygin.New(sentrygin.Options{Repanic: true}))
 	}
-	r.Use(recovery())
-	r.Use(cors())
-	r.Use(gin.Logger())
-	r.Use(errorLogger())
+	app.Gin.Use(recovery())
+	app.Gin.Use(errorLogger())
 
-	api.RegisterRoutes(&r.RouterGroup)
+	api.RegisterRoutes(&app.Gin.RouterGroup)
 	/*
 		if os.Getenv("CRON") == "true" {
 			go cron.RunCron()
@@ -180,11 +178,16 @@ func setup() (*http.Server, error) {
 			log.Println("Cron system disabled")
 		}*/
 
+	// End open /live streams before the drain so it can finish.
+	app.Hook(hook.Hook_Shutdown, func(*octanox.Instance) { logistics.Close() })
+	app.Hook(hook.Hook_AfterShutdown, func(*octanox.Instance) {
+		if useSentry {
+			sentry.Flush(2 * time.Second)
+		}
+	})
+
 	log.Println("Startup phase complete: http server")
-	log.Println("Listening on :8000")
-	server := &http.Server{Addr: ":8000", Handler: r}
-	server.RegisterOnShutdown(logistics.Close)
-	return server, nil
+	return app, nil
 }
 
 func runStartupPhase(name string, fn func() error) error {
@@ -222,7 +225,7 @@ func recovery() gin.HandlerFunc {
 					hub.WithScope(func(scope *sentry.Scope) {
 						scope.SetRequest(sanitizeRequestForSentry(c.Request))
 						scope.SetLevel(sentry.LevelFatal) // Setting the level to fatal as it's a panic
-						scope.SetExtra("stacktrace", stackTraceString)
+						scope.SetContext("panic", sentry.Context{"stacktrace": stackTraceString})
 
 						// Check if the recovered value is an error
 						if err, ok := rec.(error); ok {
@@ -307,11 +310,13 @@ func errorLogger() gin.HandlerFunc {
 					hub.WithScope(func(scope *sentry.Scope) {
 						// Set the scope for the current context
 						scope.SetRequest(sanitizeRequestForSentry(c.Request))
-						scope.SetExtra("method", c.Request.Method)
-						scope.SetExtra("url", requestPathForSentry(c.Request))
-						scope.SetExtra("statusCode", statusCode)
-						scope.SetExtra("userAgent", c.Request.UserAgent())
-						scope.SetExtra("clientIP", c.ClientIP())
+						scope.SetContext("http_error", sentry.Context{
+							"method":     c.Request.Method,
+							"url":        requestPathForSentry(c.Request),
+							"statusCode": statusCode,
+							"userAgent":  c.Request.UserAgent(),
+							"clientIP":   c.ClientIP(),
+						})
 
 						if user := auth.Extract(c); user != nil {
 							scope.SetUser(sentry.User{ID: user.ID.String(), Email: user.Email, IPAddress: c.ClientIP(), Username: user.CmdrName})
@@ -347,37 +352,6 @@ func errorLogger() gin.HandlerFunc {
 
 func shouldCaptureSentryEvent(statusCode int) bool {
 	return statusCode >= 500
-}
-
-func cors() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		corsAllowedOrigin := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS"))
-
-		if corsAllowedOrigin == "*" {
-			c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
-			c.Writer.Header().Set("Access-Control-Allow-Credentials", "false")
-		} else {
-			allowedOrigins := auth.AllowedOriginsFromEnv("CORS_ALLOWED_ORIGINS")
-			if origin := c.Request.Header.Get("Origin"); auth.OriginAllowed(origin, allowedOrigins) {
-				c.Writer.Header().Set("Access-Control-Allow-Origin", origin)
-				c.Writer.Header().Set("Vary", "Origin")
-				c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
-			}
-		}
-
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, PATCH, POST, PUT, DELETE, OPTIONS")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Baggage, Accept, Sentry-Trace, X-RST-User-Id, X-RST-Token, X-RST-Client-Id, X-RST-Client-Secret")
-		c.Writer.Header().Set("Access-Control-Expose-Headers", "Authorization, Content-Type")
-
-		//log.Printf("Request: %s %s", c.Request.Method, c.Request.URL.Path)
-
-		if c.Request.Method == "OPTIONS" {
-			c.AbortWithStatus(200)
-			return
-		}
-
-		c.Next()
-	}
 }
 
 func sanitizeRequestForSentry(r *http.Request) *http.Request {

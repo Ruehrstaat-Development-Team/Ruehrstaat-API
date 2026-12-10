@@ -8,8 +8,6 @@ import (
 	"testing"
 
 	rstauth "ruehrstaat-backend/auth"
-
-	"github.com/gin-gonic/gin"
 )
 
 func TestShouldCaptureSentryEvent(t *testing.T) {
@@ -28,113 +26,6 @@ func TestShouldCaptureSentryEvent(t *testing.T) {
 		if got := shouldCaptureSentryEvent(tt.statusCode); got != tt.want {
 			t.Fatalf("status %d: expected %t, got %t", tt.statusCode, tt.want, got)
 		}
-	}
-}
-
-func TestCorsWildcardDisablesCredentials(t *testing.T) {
-	t.Setenv("CORS_ALLOWED_ORIGINS", "*")
-
-	gin.SetMode(gin.TestMode)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/v1/health", nil)
-	c.Request.Header.Set("Origin", "https://evil.example")
-
-	cors()(c)
-
-	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "*" {
-		t.Fatalf("expected wildcard allow-origin, got %q", got)
-	}
-
-	if got := w.Header().Get("Access-Control-Allow-Credentials"); got != "false" {
-		t.Fatalf("expected credentials to be disabled for wildcard origin, got %q", got)
-	}
-}
-
-func TestCorsExplicitOriginKeepsCredentials(t *testing.T) {
-	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example")
-
-	gin.SetMode(gin.TestMode)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/v1/health", nil)
-	c.Request.Header.Set("Origin", "https://app.example")
-
-	cors()(c)
-
-	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://app.example" {
-		t.Fatalf("expected configured allow-origin, got %q", got)
-	}
-
-	if got := w.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
-		t.Fatalf("expected credentials to remain enabled for explicit origin, got %q", got)
-	}
-}
-
-func TestCorsMultipleOriginsEchoesMatchedOrigin(t *testing.T) {
-	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example, https://admin.example/path")
-
-	gin.SetMode(gin.TestMode)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/v1/health", nil)
-	c.Request.Header.Set("Origin", "https://admin.example")
-
-	cors()(c)
-
-	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://admin.example" {
-		t.Fatalf("expected matched request origin, got %q", got)
-	}
-
-	if got := w.Header().Get("Vary"); got != "Origin" {
-		t.Fatalf("expected vary origin header, got %q", got)
-	}
-
-	if got := w.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
-		t.Fatalf("expected credentials to remain enabled for matched explicit origin, got %q", got)
-	}
-}
-
-func TestCorsRejectsDisallowedOrigin(t *testing.T) {
-	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example, https://admin.example")
-
-	gin.SetMode(gin.TestMode)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/v1/health", nil)
-	c.Request.Header.Set("Origin", "https://evil.example")
-
-	cors()(c)
-
-	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "" {
-		t.Fatalf("expected no allow-origin for disallowed origin, got %q", got)
-	}
-
-	if got := w.Header().Get("Access-Control-Allow-Credentials"); got != "" {
-		t.Fatalf("expected no credentials header for disallowed origin, got %q", got)
-	}
-}
-
-func TestCorsAllowsCustomTokenHeaders(t *testing.T) {
-	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example")
-
-	gin.SetMode(gin.TestMode)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodOptions, "/v1/health", nil)
-	c.Request.Header.Set("Origin", "https://app.example")
-
-	cors()(c)
-
-	allowedHeaders := w.Header().Get("Access-Control-Allow-Headers")
-	for _, header := range []string{"X-RST-User-Id", "X-RST-Token", "X-RST-Client-Id", "X-RST-Client-Secret"} {
-		if !strings.Contains(allowedHeaders, header) {
-			t.Fatalf("expected %q in allow-headers, got %q", header, allowedHeaders)
-		}
-	}
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected preflight to return 200, got %d", w.Code)
 	}
 }
 

@@ -24,6 +24,7 @@ type connectorTest struct {
 	router *gin.Engine
 	bearer string
 	id     uuid.UUID
+	user   *entities.User
 	// The same user signed in on the website.
 	web, refresh string
 }
@@ -71,7 +72,7 @@ func newConnectorTest(t *testing.T) *connectorTest {
 	}
 	router := gin.New()
 	RegisterRoutes(router.Group("/v1"))
-	return &connectorTest{t: t, router: router, bearer: pair.IdenityToken, id: id, web: web.IdenityToken, refresh: web.RefreshToken}
+	return &connectorTest{t: t, router: router, bearer: pair.IdenityToken, id: id, user: user, web: web.IdenityToken, refresh: web.RefreshToken}
 }
 
 func (ct *connectorTest) put(path, body string) map[string]any {
@@ -197,5 +198,23 @@ func TestConnectorAnswersUnknownCarriers(t *testing.T) {
 	ct.router.ServeHTTP(w, req)
 	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), `"C2001"`) {
 		t.Fatalf("unknown carrier = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestCarrierOverrideKeepsOwnerForNonAdmins(t *testing.T) {
+	ct := newConnectorTest(t)
+	ct.exec("UPDATE carriers SET owner_id = '" + ct.user.ID.String() + "'")
+
+	for name, owner := range map[string]string{
+		"clear":    "",
+		"reassign": `"ownerId":"` + uuid.NewString() + `",`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ct.request(http.MethodPut, "/v1/carrier/"+ct.id.String(), `{`+owner+`"marketId":"3706017536","name":"RST Vanguard","callsign":"J9L-T5W",
+				"currentLocation":"Sol","dockingAccess":"all","category":"other"}`)
+			if cr := ct.load(); cr.OwnerID == nil || *cr.OwnerID != ct.user.ID {
+				t.Fatalf("owner = %v, want %v", cr.OwnerID, ct.user.ID)
+			}
+		})
 	}
 }

@@ -95,7 +95,8 @@ func getCarrier(c *gin.Context) {
 	}
 
 	if !user.IsAdmin && (token == nil || !token.HasFullReadAccess) {
-		if *cr.OwnerID != user.ID && !token.HasReadAccessToCarrier(cr.ID) {
+		// An unowned carrier belongs to nobody, so only the token's own carrier access counts.
+		if (cr.OwnerID == nil || *cr.OwnerID != user.ID) && !token.HasReadAccessToCarrier(cr.ID) {
 			errors.ReturnWithError(c, carrier.ErrForbidden)
 			return
 		}

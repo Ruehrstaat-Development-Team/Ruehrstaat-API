@@ -10,9 +10,17 @@ import (
 	"ruehrstaat-backend/util"
 
 	jsoniter "github.com/json-iterator/go"
-	"github.com/ravener/discord-oauth2"
 	"golang.org/x/oauth2"
 )
+
+// endpoint is Discord's OAuth2 endpoint; Discord expects the client credentials in the request body.
+var endpoint = oauth2.Endpoint{
+	AuthURL:   "https://discord.com/api/oauth2/authorize",
+	TokenURL:  "https://discord.com/api/oauth2/token",
+	AuthStyle: oauth2.AuthStyleInParams,
+}
+
+const scopeIdentify = "identify"
 
 var LinkingConf *oauth2.Config
 var LoginConf *oauth2.Config
@@ -24,15 +32,15 @@ func Initialize() {
 		RedirectURL:  os.Getenv("BACKEND_URL") + "/v1/users/link/discord/callback",
 		ClientID:     os.Getenv("DISCORD_CLIENT_ID"),
 		ClientSecret: os.Getenv("DISCORD_CLIENT_SECRET"),
-		Scopes:       []string{discord.ScopeIdentify},
-		Endpoint:     discord.Endpoint,
+		Scopes:       []string{scopeIdentify},
+		Endpoint:     endpoint,
 	}
 	LoginConf = &oauth2.Config{
 		RedirectURL:  os.Getenv("BACKEND_URL") + "/v1/auth/discord/callback",
 		ClientID:     os.Getenv("DISCORD_CLIENT_ID"),
 		ClientSecret: os.Getenv("DISCORD_CLIENT_SECRET"),
-		Scopes:       []string{discord.ScopeIdentify},
-		Endpoint:     discord.Endpoint,
+		Scopes:       []string{scopeIdentify},
+		Endpoint:     endpoint,
 	}
 }
 
