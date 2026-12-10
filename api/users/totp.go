@@ -86,8 +86,6 @@ func verifyTotp(c *gin.Context) {
 		panic(err)
 	}
 
-	logging.Log2FAEnabled(user.ID, user.Email, c.ClientIP())
-
 	c.JSON(200, gin.H{
 		"message": "TOTP verified successfully",
 		"codes":   codes,
@@ -140,8 +138,6 @@ func disableTotp(c *gin.Context) {
 		c.Error(err.Error())
 		panic(err)
 	}
-	logging.Log2FADisabled(user.ID, user.Email, c.ClientIP())
-
 	c.JSON(200, gin.H{"message": "TOTP disabled successfully"})
 }
 
@@ -211,7 +207,5 @@ func removeTotp(c *gin.Context) {
 		c.Error(rstErr.Error())
 		panic(rstErr)
 	}
-	logging.Log2FADisabled(userID, user.Email, c.ClientIP())
-
 	c.JSON(200, gin.H{"message": "TOTP removed successfully"})
 }

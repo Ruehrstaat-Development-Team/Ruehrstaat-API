@@ -36,7 +36,7 @@ var (
 	// mfaLimit is the TOTP budget. The scope is the login pipeline's per-account one, so codes
 	// sent to change credentials and codes sent to sign in share it. Without Redis no code is
 	// checked at all: guessing codes must never become unlimited.
-	mfaLimit = rateLimit{"mfa:sub", noxauth.RatePolicy{Limit: 5, Window: 15 * time.Minute, BlockDuration: 15 * time.Minute, FailClosed: true}, ErrUserOtpRateLimited}
+	mfaLimit = rateLimit{noxauth.MFARateScopeSub, noxauth.RatePolicy{Limit: 5, Window: 15 * time.Minute, BlockDuration: 15 * time.Minute, FailClosed: true}, ErrUserOtpRateLimited}
 )
 
 // reserve counts one attempt for key. Over the budget it answers with the budget's error and sets

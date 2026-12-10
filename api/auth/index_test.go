@@ -613,13 +613,17 @@ func TestPasswordLoginRateLimits(t *testing.T) {
 		for range 4 {
 			expectAPIError(t, postAuth(loginTotp, totpBodyJSON(state, wrong), "198.51.100.4"), http.StatusForbidden, "A4003")
 		}
-		// The fifth wrong code ends this login.
-		expectAPIError(t, postAuth(loginTotp, totpBodyJSON(state, wrong), "198.51.100.4"), http.StatusTooManyRequests, "A2013")
+		// The fifth wrong code ends this login, and says it is over at the latest when it expires.
+		w := postAuth(loginTotp, totpBodyJSON(state, wrong), "198.51.100.4")
+		expectAPIError(t, w, http.StatusTooManyRequests, "A2013")
+		if after, err := strconv.Atoi(w.Header().Get("Retry-After")); err != nil || after < 1 || after > 300 {
+			t.Fatalf("Retry-After = %q, want the pending login's remaining 5 minutes at most", w.Header().Get("Retry-After"))
+		}
 		expectAPIError(t, postAuth(loginTotp, totpBodyJSON(state, code), "198.51.100.4"), http.StatusBadRequest, "A1007")
 
 		// A new login from another address gets no new budget: even the right code waits.
 		state = expectAPIError(t, postAuth(login, loginBodyJSON(testEmail, testPassword), "203.0.113.9"), http.StatusPreconditionRequired, "A2003")
-		w := postAuth(loginTotp, totpBodyJSON(state, code), "203.0.113.9")
+		w = postAuth(loginTotp, totpBodyJSON(state, code), "203.0.113.9")
 		expectAPIError(t, w, http.StatusTooManyRequests, "A2013")
 		if got := w.Header().Get("Retry-After"); got != "900" {
 			t.Fatalf("Retry-After = %q, want 900", got)

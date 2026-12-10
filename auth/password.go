@@ -34,7 +34,9 @@ func newPasswordHasher(decoy noxauth.PasswordAlg) *noxauth.PasswordHasher {
 }
 
 // hashSlots caps concurrent password hashing: every Argon2id hash takes 64 MiB, so a burst of
-// login attempts could otherwise take as much memory as it likes.
+// login attempts could otherwise take as much memory as it likes. It covers bcrypt and both
+// hashers together; octanox's own Argon2id cap per hasher (4) is never smaller, so it never
+// blocks a caller holding a slot here.
 var hashSlots = make(chan struct{}, 4)
 
 func hashPassword(password string) (string, error) {

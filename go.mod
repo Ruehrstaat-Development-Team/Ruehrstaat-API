@@ -17,7 +17,7 @@ require (
 	github.com/mattn/go-sqlite3 v1.14.22
 	github.com/pquerna/otp v1.5.0
 	github.com/redis/go-redis/v9 v9.24.1
-	github.com/sevenitynet/octanox v1.4.1
+	github.com/sevenitynet/octanox v1.4.2
 	golang.org/x/crypto v0.61.0
 	golang.org/x/image v0.48.0
 	gorm.io/driver/postgres v1.6.3

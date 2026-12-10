@@ -60,6 +60,7 @@ func InitializeCredentials(secrets *noxauth.SecretBox, rateLimiter noxauth.RateL
 		BackupCodePepper: pepper,
 		RateLimiter:      rateLimiter,
 		RatePolicy:       mfaLimit.policy,
+		Audit:            audit,
 	})
 	if err != nil {
 		return fmt.Errorf("totp service: %w", err)

@@ -154,11 +154,3 @@ func LogRegistrationFailed(email, ipAddress, reason string) {
 func LogAccountActivated(userID uuid.UUID, email, ipAddress string) {
 	LogSecurityEvent(SecurityEvent{EventType: EventAccountActivated, UserID: &userID, Email: email, IPAddress: ipAddress, Success: true})
 }
-
-func Log2FAEnabled(userID uuid.UUID, email, ipAddress string) {
-	LogSecurityEvent(SecurityEvent{EventType: Event2FAEnabled, UserID: &userID, Email: email, IPAddress: ipAddress, Success: true})
-}
-
-func Log2FADisabled(userID uuid.UUID, email, ipAddress string) {
-	LogSecurityEvent(SecurityEvent{EventType: Event2FADisabled, UserID: &userID, Email: email, IPAddress: ipAddress, Success: true})
-}
