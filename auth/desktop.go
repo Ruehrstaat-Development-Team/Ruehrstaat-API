@@ -53,11 +53,7 @@ func IsNonBrowserRequest(r *http.Request) bool {
 
 // CreateDesktopSessionForUser creates the session a linked desktop app signs in with.
 func CreateDesktopSessionForUser(c *gin.Context, user *entities.User, deviceName string) (*TokenPair, *errors.RstError) {
-	var name *string
-	if normalized := NormalizeDesktopDeviceName(deviceName); normalized != "" {
-		name = &normalized
-	}
-	pair, err := createSessionForUser(c, user, entities.SessionTypeDesktop, name, DesktopSessionTTL)
+	pair, err := issueSession(c, user, entities.SessionTypeDesktop, NormalizeDesktopDeviceName(deviceName), DesktopSessionTTL)
 	if err != nil {
 		return nil, err
 	}
@@ -65,62 +61,42 @@ func CreateDesktopSessionForUser(c *gin.Context, user *entities.User, deviceName
 	return pair, nil
 }
 
-// RefreshDesktopSession rotates a desktop refresh token. Browser and service refresh tokens
-// are refused here, and desktop ones are refused by the cookie endpoint.
+// RefreshDesktopSession rotates a desktop refresh token and moves the session's expiry forward.
+// Browser refresh tokens are refused here, and desktop ones by the cookie endpoint.
 func RefreshDesktopSession(c *gin.Context, refreshToken string) (*TokenPair, *errors.RstError) {
-	return refreshSession(c, refreshToken, true)
+	return refreshSession(c, refreshToken, DesktopSessionTTL, entities.SessionTypeDesktop)
 }
 
 // LogoutDesktopSession revokes the desktop session the refresh token belongs to.
 func LogoutDesktopSession(c *gin.Context, refreshToken string) *errors.RstError {
-	decoded, err := decodeTokenIgnoreExpiration(getRefreshTokenSecret(), refreshToken, "ruehrstaat.org")
+	session, current, err := findSessionByRefreshToken(db.DB.WithContext(c.Request.Context()), refreshToken, false)
 	if err != nil {
-		return ErrInvalidToken
-	}
-
-	existing, matched, lookupErr := findRefreshSession(db.DB.WithContext(c.Request.Context()), decoded, refreshToken, true)
-	if lookupErr != nil {
-		if lookupErr != gorm.ErrRecordNotFound {
-			return errors.NewDBErrorFromError(lookupErr)
-		}
-		return ErrInvalidToken
-	}
-	if !matched || existing.SessionType != entities.SessionTypeDesktop {
-		return ErrInvalidToken
-	}
-	if existing.IsRevoked {
-		return nil
-	}
-	if err := RevokeSession(c.Request.Context(), existing.ID); err != nil {
 		return errors.NewDBErrorFromError(err)
 	}
-	logging.LogSessionRevoked(decoded.Subject, c.ClientIP(), existing.ID)
+	if session == nil || !current || session.SessionType != entities.SessionTypeDesktop {
+		return ErrInvalidToken
+	}
+	if session.IsRevoked {
+		return nil
+	}
+	if err := sessions.RevokeSession(c.Request.Context(), session.ID.String(), session.UserID.String(), c.ClientIP()); err != nil {
+		return errors.NewDBErrorFromError(err)
+	}
 	return nil
 }
 
-// RequireDesktopAuth authenticates a linked desktop app: a bearer access token from a
-// non-browser request whose session is an active desktop session.
+// RequireDesktopAuth authenticates a linked desktop app: the access token of a desktop
+// session, from a request without browser headers.
 func RequireDesktopAuth(ctx *gin.Context) (*entities.User, *entities.RefreshToken, *errors.RstError) {
-	if !allowsBearerOnlyNonBrowserRequest(ctx.Request) {
+	if !IsNonBrowserRequest(ctx.Request) {
 		return nil, nil, ErrUnauthorized
 	}
-
-	decoded, err := decodeBearerIdentityToken(ctx)
+	p, err := requireSessionTypes(ctx, entities.SessionTypeDesktop)
 	if err != nil {
-		return nil, nil, ErrUnauthorized
+		return nil, nil, err
 	}
-
-	session, _, sessionErr := findRefreshSession(db.DB.WithContext(ctx.Request.Context()), decoded, "", true)
-	if sessionErr != nil || !isActiveDesktopSession(session, time.Now()) {
-		return nil, nil, ErrUnauthorized
-	}
-
-	user, userErr := loadAuthorizedUser(ctx, decoded.Subject)
-	if userErr != nil {
-		return nil, nil, ErrUnauthorized
-	}
-
-	return user, session, nil
+	session := principalSession(p)
+	return session.user, session.session, nil
 }
 
 // JournalCommanderHeader names the commander whose journal a connector upload comes from,
@@ -148,10 +124,6 @@ func RequireOwnCommander(ctx *gin.Context, user *entities.User) *errors.RstError
 	return ErrOtherCommander
 }
 
-func isActiveDesktopSession(session *entities.RefreshToken, now time.Time) bool {
-	return session != nil && !session.IsRevoked && session.ExpiresAt.After(now) && session.SessionType == entities.SessionTypeDesktop
-}
-
 // ListDesktopSessions returns the user's linked desktop apps that are still signed in.
 func ListDesktopSessions(ctx context.Context, userID uuid.UUID) ([]entities.RefreshToken, error) {
 	var sessions []entities.RefreshToken
@@ -163,7 +135,7 @@ func ListDesktopSessions(ctx context.Context, userID uuid.UUID) ([]entities.Refr
 }
 
 // RevokeDesktopSessionForUser signs out one of the user's linked desktop apps.
-func RevokeDesktopSessionForUser(ctx context.Context, userID uuid.UUID, sessionID uuid.UUID) *errors.RstError {
+func RevokeDesktopSessionForUser(ctx context.Context, userID uuid.UUID, sessionID uuid.UUID, clientIP string) *errors.RstError {
 	session := &entities.RefreshToken{}
 	if err := db.DB.WithContext(ctx).Where("id = ? AND user_id = ? AND session_type = ?", sessionID, userID, entities.SessionTypeDesktop).First(session).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
@@ -174,7 +146,7 @@ func RevokeDesktopSessionForUser(ctx context.Context, userID uuid.UUID, sessionI
 	if session.IsRevoked {
 		return nil
 	}
-	if err := RevokeSession(ctx, session.ID); err != nil {
+	if err := sessions.RevokeSession(ctx, session.ID.String(), userID.String(), clientIP); err != nil {
 		return errors.NewDBErrorFromError(err)
 	}
 	return nil

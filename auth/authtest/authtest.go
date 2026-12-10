@@ -17,12 +17,11 @@ import (
 )
 
 // Setup gives a test an in-memory database with the auth tables, a fresh Redis, the token
-// secrets and one activated user. Everything is restored when the test ends.
+// secret and one activated user. Everything is restored when the test ends.
 func Setup(t *testing.T) *entities.User {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	t.Setenv("JWT_IDENTITY_SECRET", "12345678901234567890123456789012")
-	t.Setenv("JWT_REFRESH_SECRET", "abcdefghijabcdefghijabcdefghij12")
 	t.Setenv("FRONTEND_URL", "https://app.example")
 	t.Setenv("BACKEND_URL", "https://api.example")
 
@@ -43,7 +42,6 @@ func Setup(t *testing.T) *entities.User {
 	for _, statement := range []string{
 		"CREATE TABLE users (id TEXT PRIMARY KEY, cmdr_name TEXT, is_activated BOOLEAN NOT NULL, is_banned BOOLEAN NOT NULL, is_admin BOOLEAN NOT NULL DEFAULT false, deleted_at DATETIME)",
 		"CREATE TABLE refresh_tokens (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, token TEXT NOT NULL DEFAULT '', token_hash TEXT, is_revoked BOOLEAN NOT NULL DEFAULT false, created_at DATETIME, updated_at DATETIME, last_used_at DATETIME, expires_at DATETIME NOT NULL, auth_time DATETIME, client_ip TEXT, user_agent TEXT, device_name TEXT, country TEXT, region TEXT, city TEXT, session_type TEXT NOT NULL DEFAULT 'browser', amr TEXT, previous_token_hash TEXT)",
-		"CREATE TABLE access_token_jtis (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, session_id TEXT NOT NULL, jti_hash TEXT NOT NULL, expires_at DATETIME NOT NULL, created_at DATETIME)",
 	} {
 		if err := database.Exec(statement).Error; err != nil {
 			t.Fatalf("failed to create test table with %q: %v", statement, err)

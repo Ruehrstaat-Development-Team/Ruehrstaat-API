@@ -91,7 +91,6 @@ var (
 	ErrAdminFailedToSaveToDB     = errors.NewWithInternalMessage(8003, *ErrPackageAuth, 500, "", "Failed to save user to db", "In sentry see above error for more details.")
 	ErrAdminFailedToUpdateDB     = errors.NewWithInternalMessage(8004, *ErrPackageAuth, 500, "", "Failed to update user in db", "In sentry see above error for more details.")
 
-	ErrAbsoluteExpReached             = errors.New(9001, *ErrPackageAuth, 401, "", "Absolute expiration reached")
 	ErrUsedRefreshToken               = errors.New(9002, *ErrPackageAuth, 400, "", "Used refresh token")
 	ErrRegistrationDisabled           = errors.New(9003, *ErrPackageAuth, 403, "", "Registration is disabled")
 	ErrLoginRateLimited               = errors.New(9004, *ErrPackageAuth, 429, "", "Too many failed login attempts")

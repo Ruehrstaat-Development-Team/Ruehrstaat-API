@@ -10,9 +10,20 @@ import (
 	"ruehrstaat-backend/auth"
 	"ruehrstaat-backend/auth/authtest"
 	"ruehrstaat-backend/cache"
+	"ruehrstaat-backend/db/entities"
 
 	"github.com/gin-gonic/gin"
 )
+
+// setupSessions gives a test the auth tables, Redis, one user and the session manager.
+func setupSessions(t *testing.T) *entities.User {
+	t.Helper()
+	user := authtest.Setup(t)
+	if err := auth.InitializeSessions(nil); err != nil {
+		t.Fatal(err)
+	}
+	return user
+}
 
 // approvedDesktopPassiveLogin runs the first two steps of linking: the app asks for a token
 // and the user approves it (the approval is written straight into Redis here).
@@ -29,7 +40,7 @@ func approvedDesktopPassiveLogin(t *testing.T, userID string) (string, string) {
 }
 
 func TestCompletePassiveLoginIssuesDesktopSessionInBody(t *testing.T) {
-	user := authtest.Setup(t)
+	user := setupSessions(t)
 	token, sessionID := approvedDesktopPassiveLogin(t, user.ID.String())
 
 	w := httptest.NewRecorder()
@@ -67,7 +78,7 @@ func TestCompletePassiveLoginIssuesDesktopSessionInBody(t *testing.T) {
 }
 
 func TestCompletePassiveLoginRefusesDesktopSessionForBrowsers(t *testing.T) {
-	user := authtest.Setup(t)
+	user := setupSessions(t)
 	token, sessionID := approvedDesktopPassiveLogin(t, user.ID.String())
 
 	w := httptest.NewRecorder()
@@ -89,7 +100,7 @@ func TestCompletePassiveLoginRefusesDesktopSessionForBrowsers(t *testing.T) {
 }
 
 func TestDesktopEndpointsRefuseBrowserRequests(t *testing.T) {
-	authtest.Setup(t)
+	setupSessions(t)
 
 	for name, handler := range map[string]gin.HandlerFunc{"refresh": refreshDesktopSession, "logout": logoutDesktopSession} {
 		w := httptest.NewRecorder()

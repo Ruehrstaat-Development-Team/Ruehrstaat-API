@@ -14,7 +14,6 @@ import (
 
 	miniredis "github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
@@ -76,26 +75,8 @@ func TestAuthCookieHandlersReturnInvalidTokenWhenRefreshCookieMissing(t *testing
 }
 
 func TestLogoutHandlersClearRefreshCookieOnInvalidRefreshToken(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	secret := strings.Repeat("r", 16)
-	t.Setenv("JWT_REFRESH_SECRET", secret)
-	t.Setenv("FRONTEND_URL", "https://app.example")
-	t.Setenv("BACKEND_URL", "https://api.example")
-
-	invalidAudienceToken := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"iss": "Ruehrstaat Auth",
-		"aud": "wrong-audience",
-		"sub": uuid.New().String(),
-		"sid": uuid.New().String(),
-		"exp": time.Now().Add(time.Hour).Unix(),
-		"iat": time.Now().Unix(),
-		"nbf": time.Now().Unix(),
-		"jti": uuid.New().String(),
-	})
-	refreshToken, err := invalidAudienceToken.SignedString([]byte(secret))
-	if err != nil {
-		t.Fatalf("SignedString() returned error: %v", err)
-	}
+	setupSessions(t)
+	refreshToken := strings.Repeat("ab", 32)
 
 	tests := []struct {
 		name    string
@@ -127,7 +108,7 @@ func TestLogoutHandlersClearRefreshCookieOnInvalidRefreshToken(t *testing.T) {
 	}
 }
 
-func TestAuthCookieHandlersRejectCrossSiteRequestsWhenRefreshCookieIsCrossSite(t *testing.T) {
+func TestSessionEstablishingHandlersRejectCrossSiteRequests(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Setenv("REFRESH_COOKIE_SAMESITE", "none")
 	t.Setenv("FRONTEND_URL", "https://app.example")
@@ -137,9 +118,6 @@ func TestAuthCookieHandlersRejectCrossSiteRequestsWhenRefreshCookieIsCrossSite(t
 		name    string
 		handler func(*gin.Context)
 	}{
-		{name: "refresh", handler: refreshToken},
-		{name: "logout", handler: logout},
-		{name: "logout all", handler: logoutAll},
 		{name: "quicklogin completion", handler: completeQuickLogin},
 		{name: "passivelogin completion", handler: completePassiveLogin},
 	}
@@ -149,9 +127,7 @@ func TestAuthCookieHandlersRejectCrossSiteRequestsWhenRefreshCookieIsCrossSite(t
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)
 			c.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/auth", nil)
-			if tt.name == "quicklogin completion" || tt.name == "passivelogin completion" {
-				c.Request.Header.Set("Sec-Fetch-Site", "cross-site")
-			}
+			c.Request.Header.Set("Sec-Fetch-Site", "cross-site")
 
 			tt.handler(c)
 
@@ -171,105 +147,6 @@ func TestAuthCookieHandlersRejectCrossSiteRequestsWhenRefreshCookieIsCrossSite(t
 			}
 			if body.Name != "A4000" {
 				t.Fatalf("name = %q, want %q", body.Name, "A4000")
-			}
-		})
-	}
-}
-
-func TestAuthCookieHandlersAllowConfiguredOriginBeforeCookieValidation(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	t.Setenv("FRONTEND_URL", "https://app.example")
-	t.Setenv("BACKEND_URL", "https://api.example")
-
-	tests := []struct {
-		name    string
-		handler func(*gin.Context)
-	}{
-		{name: "refresh", handler: refreshToken},
-		{name: "logout", handler: logout},
-		{name: "logout all", handler: logoutAll},
-	}
-
-	for _, sameSite := range []string{"lax", "strict", "none"} {
-		t.Run(sameSite, func(t *testing.T) {
-			t.Setenv("REFRESH_COOKIE_SAMESITE", sameSite)
-
-			for _, tt := range tests {
-				t.Run(tt.name, func(t *testing.T) {
-					w := httptest.NewRecorder()
-					c, _ := gin.CreateTestContext(w)
-					c.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/auth", nil)
-					c.Request.Header.Set("Origin", "https://app.example")
-
-					tt.handler(c)
-
-					if w.Code != http.StatusUnauthorized {
-						t.Fatalf("status = %d, want %d", w.Code, http.StatusUnauthorized)
-					}
-
-					var body struct {
-						Code string `json:"code"`
-						Name string `json:"name"`
-					}
-					if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-						t.Fatalf("failed to decode body: %v", err)
-					}
-					if body.Code != "A1001" {
-						t.Fatalf("code = %q, want %q", body.Code, "A1001")
-					}
-					if body.Name != "A1001" {
-						t.Fatalf("name = %q, want %q", body.Name, "A1001")
-					}
-				})
-			}
-		})
-	}
-}
-
-func TestAuthCookieHandlersRejectRequestsWithoutTrustedOriginRegardlessOfSameSite(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	t.Setenv("FRONTEND_URL", "https://app.example")
-	t.Setenv("BACKEND_URL", "https://api.example")
-
-	tests := []struct {
-		name    string
-		handler func(*gin.Context)
-	}{
-		{name: "refresh", handler: refreshToken},
-		{name: "logout", handler: logout},
-		{name: "logout all", handler: logoutAll},
-	}
-
-	for _, sameSite := range []string{"lax", "strict", "none"} {
-		t.Run(sameSite, func(t *testing.T) {
-			t.Setenv("REFRESH_COOKIE_SAMESITE", sameSite)
-
-			for _, tt := range tests {
-				t.Run(tt.name, func(t *testing.T) {
-					w := httptest.NewRecorder()
-					c, _ := gin.CreateTestContext(w)
-					c.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/auth", nil)
-
-					tt.handler(c)
-
-					if w.Code != http.StatusForbidden {
-						t.Fatalf("status = %d, want %d", w.Code, http.StatusForbidden)
-					}
-
-					var body struct {
-						Code string `json:"code"`
-						Name string `json:"name"`
-					}
-					if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-						t.Fatalf("failed to decode body: %v", err)
-					}
-					if body.Code != "A4000" {
-						t.Fatalf("code = %q, want %q", body.Code, "A4000")
-					}
-					if body.Name != "A4000" {
-						t.Fatalf("name = %q, want %q", body.Name, "A4000")
-					}
-				})
 			}
 		})
 	}
@@ -665,47 +542,6 @@ func TestDiscordLoginCallbackRejectsMismatchedBrowserBindingWithoutConsumingStat
 	}
 	if !cache.HasState("user_discord_login", "state-123") {
 		t.Fatal("oauth state was consumed on browser binding mismatch")
-	}
-}
-
-func TestVerifyLoginHandlersPreserveForbiddenOriginErrors(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	t.Setenv("REFRESH_COOKIE_SAMESITE", "none")
-	t.Setenv("FRONTEND_URL", "https://app.example")
-	t.Setenv("BACKEND_URL", "https://api.example")
-
-	tests := []struct {
-		name    string
-		handler gin.HandlerFunc
-	}{
-		{name: "quicklogin verify", handler: verifyQuickLoginToken},
-		{name: "passivelogin verify", handler: verifyPassiveLoginToken},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			c, _ := gin.CreateTestContext(w)
-			c.Request = httptest.NewRequest(http.MethodPut, "https://api.example/v1/auth", strings.NewReader(`{"token":"123456"}`))
-			c.Request.Header.Set("Content-Type", "application/json")
-
-			tt.handler(c)
-
-			if w.Code != http.StatusForbidden {
-				t.Fatalf("status = %d, want %d, body = %s", w.Code, http.StatusForbidden, w.Body.String())
-			}
-
-			var body struct {
-				Code string `json:"code"`
-				Name string `json:"name"`
-			}
-			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-				t.Fatalf("failed to decode body: %v", err)
-			}
-			if body.Code != "A4000" || body.Name != "A4000" {
-				t.Fatalf("response = %+v, want forbidden auth error", body)
-			}
-		})
 	}
 }
 

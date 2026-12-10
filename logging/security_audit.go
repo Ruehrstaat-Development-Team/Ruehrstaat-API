@@ -172,7 +172,3 @@ func Log2FADisabled(userID uuid.UUID, email, ipAddress string) {
 func Log2FAFailed(userID uuid.UUID, email, ipAddress, reason string) {
 	LogSecurityEvent(SecurityEvent{EventType: Event2FAFailed, UserID: &userID, Email: email, IPAddress: ipAddress, Success: false, ErrorReason: reason})
 }
-
-func LogSessionRevoked(userID uuid.UUID, ipAddress string, sessionID uuid.UUID) {
-	LogSecurityEvent(SecurityEvent{EventType: EventSessionRevoked, UserID: &userID, IPAddress: ipAddress, Success: true, Details: map[string]any{"session_id": sessionID.String()}})
-}

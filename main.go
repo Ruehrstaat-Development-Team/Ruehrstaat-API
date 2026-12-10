@@ -111,6 +111,9 @@ func setup() (*octanox.Instance, error) {
 	log.Println("Startup phase: auth providers")
 	discord.Initialize()
 	auth.InitializeWebauthn()
+	if err := auth.InitializeSessions(nox.Audit); err != nil {
+		return nil, fmt.Errorf("startup phase auth providers: %w", err)
+	}
 	log.Println("Startup phase complete: auth providers")
 
 	log.Println("Startup phase: security audit log")

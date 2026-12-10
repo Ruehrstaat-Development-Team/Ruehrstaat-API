@@ -3,14 +3,13 @@ package auth
 import (
 	"context"
 	"net"
-	"net/http"
 	"ruehrstaat-backend/cache"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/logging"
 	"ruehrstaat-backend/services/user_service"
-	"ruehrstaat-backend/util"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,9 +18,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
+	noxauth "github.com/sevenitynet/octanox/auth"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const failedAttemptCounterTTL = time.Hour
@@ -65,14 +64,6 @@ func CheckUserLoginAllowance(user *entities.User) *errors.RstError {
 	}
 
 	return nil
-}
-
-func cappedAccessTokenExpiry(now time.Time, sessionExpiresAt time.Time) int64 {
-	accessExpiresAt := now.Add(time.Hour)
-	if sessionExpiresAt.Before(accessExpiresAt) {
-		accessExpiresAt = sessionExpiresAt
-	}
-	return accessExpiresAt.Unix()
 }
 
 // Tries to login a user with the given email and password.
@@ -148,51 +139,14 @@ func Login(c *gin.Context, email string, password string, otp *string) (*TokenPa
 		resetOtpFailedAttempts(c.Request.Context(), user.ID.String())
 	}
 
-	now := time.Now()
-	sessionType := entities.SessionTypeBrowser
-	if isTrustedServiceRequest(c.Request) {
-		sessionType = entities.SessionTypeService
-	}
-	session := &entities.RefreshToken{
-		UserID:      user.ID,
-		Token:       "",
-		TokenHash:   "",
-		IsRevoked:   false,
-		ClientIP:    c.ClientIP(),
-		UserAgent:   c.Request.UserAgent(),
-		ExpiresAt:   now.Add(24 * time.Hour * 30),
-		LastUsedAt:  &now,
-		AuthTime:    now,
-		SessionType: sessionType,
-	}
-	if err := db.DB.WithContext(c.Request.Context()).Create(session).Error; err != nil {
-		return nil, user, errors.NewDBErrorFromError(err)
-	}
-
-	rexp := session.ExpiresAt.Unix()
-	refreshToken, err := generateRefreshTokenWithSession(getRefreshTokenSecret(), user.ID.String(), session.ID, rexp)
+	tokenPair, err := CreateTokenPairForUser(c, user)
 	if err != nil {
 		return nil, user, err
 	}
-	session.TokenHash = util.HashToken(refreshToken)
-	if err := db.DB.WithContext(c.Request.Context()).Model(session).Update("token_hash", session.TokenHash).Error; err != nil {
-		return nil, user, errors.NewDBErrorFromError(err)
-	}
-
-	aexp := cappedAccessTokenExpiry(now, session.ExpiresAt)
-	identityToken, jti, err := generateIdentityTokenWithSession(getIdentityTokenSecret(), user.ID.String(), session.ID, aexp)
-	if err != nil {
-		return nil, user, err
-	}
-	_ = setAccessTokenAllowlist(c.Request.Context(), jti, session.ID, aexp)
-	_ = db.DB.WithContext(c.Request.Context()).Create(&entities.AccessTokenJTI{UserID: user.ID, SessionID: session.ID, JTIHash: util.HashToken(jti), ExpiresAt: time.Unix(aexp, 0)}).Error
 
 	resetLoginFailedAttempts(c.Request.Context(), email, c.ClientIP())
-	addUserToSentry(user, c)
 	logging.LogLoginSuccess(user.ID, email, c.ClientIP(), c.Request.UserAgent())
-
-	tokenPair := TokenPair{RefreshToken: refreshToken, IdenityToken: identityToken, ExpiresAt: aexp, SessionID: session.ID}
-	return &tokenPair, user, nil
+	return tokenPair, user, nil
 }
 
 func CompleteLoginWithOTP(c *gin.Context, userID string, passwordHash string, otp string) (*TokenPair, *entities.User, *errors.RstError) {
@@ -256,57 +210,6 @@ func loginOtpPasswordBindingMatches(user *entities.User, passwordHash string) bo
 	return user != nil && passwordHash != "" && user.Password == passwordHash
 }
 
-func CreateTokenPairForUser(c *gin.Context, user *entities.User) (*TokenPair, *errors.RstError) {
-	sessionType := entities.SessionTypeBrowser
-	if isTrustedServiceRequest(c.Request) {
-		sessionType = entities.SessionTypeService
-	}
-	return createSessionForUser(c, user, sessionType, nil, 24*time.Hour*30)
-}
-
-func createSessionForUser(c *gin.Context, user *entities.User, sessionType string, deviceName *string, ttl time.Duration) (*TokenPair, *errors.RstError) {
-	now := time.Now()
-	session := &entities.RefreshToken{
-		ID:          uuid.New(),
-		UserID:      user.ID,
-		Token:       "",
-		TokenHash:   "",
-		IsRevoked:   false,
-		ClientIP:    c.ClientIP(),
-		UserAgent:   c.Request.UserAgent(),
-		ExpiresAt:   now.Add(ttl),
-		LastUsedAt:  &now,
-		AuthTime:    now,
-		SessionType: sessionType,
-		DeviceName:  deviceName,
-	}
-	if err := db.DB.WithContext(c.Request.Context()).Create(session).Error; err != nil {
-		return nil, errors.NewDBErrorFromError(err)
-	}
-
-	rexp := session.ExpiresAt.Unix()
-	refreshToken, err := generateRefreshTokenWithSession(getRefreshTokenSecret(), user.ID.String(), session.ID, rexp)
-	if err != nil {
-		return nil, err
-	}
-
-	hash := util.HashToken(refreshToken)
-	if err := db.DB.WithContext(c.Request.Context()).Model(session).Update("token_hash", hash).Error; err != nil {
-		return nil, errors.NewDBErrorFromError(err)
-	}
-
-	aexp := cappedAccessTokenExpiry(now, session.ExpiresAt)
-	identityToken, jti, err := generateIdentityTokenWithSession(getIdentityTokenSecret(), user.ID.String(), session.ID, aexp)
-	if err != nil {
-		return nil, err
-	}
-	_ = setAccessTokenAllowlist(c.Request.Context(), jti, session.ID, aexp)
-	_ = db.DB.WithContext(c.Request.Context()).Create(&entities.AccessTokenJTI{UserID: user.ID, SessionID: session.ID, JTIHash: util.HashToken(jti), ExpiresAt: time.Unix(aexp, 0)}).Error
-
-	addUserToSentry(user, c)
-	return &TokenPair{RefreshToken: refreshToken, IdenityToken: identityToken, ExpiresAt: aexp, SessionID: session.ID}, nil
-}
-
 // Tries to use a backup code to do a two factor authentication.
 
 func consumeBackupCodeFromUser(user *entities.User, otp string) bool {
@@ -355,234 +258,6 @@ func TryBackupCodes(c *gin.Context, user *entities.User, otp *string) *errors.Rs
 	return nil
 }
 
-// Logs out the user with the given refresh token.
-// If all is true, all refresh tokens for the user will be deleted.
-func Logout(c *gin.Context, refreshToken string, all bool) *errors.RstError {
-	decoded, err := decodeTokenIgnoreExpiration(getRefreshTokenSecret(), refreshToken, "ruehrstaat.org")
-	if err != nil {
-		return err
-	}
-
-	now := time.Now()
-
-	if all {
-		existing, matched, lookupErr := findRefreshSession(db.DB.WithContext(c.Request.Context()), decoded, refreshToken, true)
-		if lookupErr != nil {
-			if lookupErr != gorm.ErrRecordNotFound {
-				return errors.NewDBErrorFromError(lookupErr)
-			}
-			return ErrUsedRefreshToken
-		}
-		if !matched || existing.IsRevoked || !existing.ExpiresAt.After(now) || existing.SessionType != entities.SessionTypeBrowser {
-			if shouldRevokeAllOnLogoutAllFailure(existing, matched, now) {
-				_ = RevokeAllSessionsForUser(c.Request.Context(), decoded.Subject)
-			}
-			return ErrUsedRefreshToken
-		}
-		if err := RevokeAllSessionsForUser(c.Request.Context(), decoded.Subject); err != nil {
-			return errors.NewDBErrorFromError(err)
-		}
-	} else {
-		existing, matched, lookupErr := findRefreshSession(db.DB.WithContext(c.Request.Context()), decoded, refreshToken, false)
-		if lookupErr != nil {
-			if lookupErr != gorm.ErrRecordNotFound {
-				return errors.NewDBErrorFromError(lookupErr)
-			}
-			return ErrUsedRefreshToken
-		}
-		if !matched {
-			if !existing.IsRevoked && existing.ExpiresAt.After(now) {
-				_ = RevokeAllSessionsForUser(c.Request.Context(), decoded.Subject)
-			}
-			return ErrUsedRefreshToken
-		}
-		if err := RevokeSession(c.Request.Context(), existing.ID); err != nil {
-			return errors.NewDBErrorFromError(err)
-		}
-		logging.LogSessionRevoked(decoded.Subject, c.ClientIP(), existing.ID)
-	}
-
-	logging.LogLogout(decoded.Subject, c.ClientIP(), all)
-
-	return nil
-}
-
-// Refreshes the access token with the given refresh token. If the refresh token is invalid, an error is returned.
-// The refresh token will be rotated, so that the old one is no longer valid.
-func Refresh(c *gin.Context, refreshToken string) (*TokenPair, *errors.RstError) {
-	return refreshSession(c, refreshToken, false)
-}
-
-// refreshSession rotates a refresh token. Browser and service sessions refresh through the
-// cookie endpoint, desktop sessions only through the desktop endpoint (desktop == true), where
-// each refresh also slides the session's expiry forward.
-func refreshSession(c *gin.Context, refreshToken string, desktop bool) (*TokenPair, *errors.RstError) {
-	decoded, decodeErr := decodeToken(getRefreshTokenSecret(), refreshToken, "ruehrstaat.org")
-	if decodeErr != nil {
-		return nil, ErrUsedRefreshToken
-	}
-
-	existing := &entities.RefreshToken{}
-	var newRefresh string
-	var identityToken string
-	var jti string
-	var aexp int64
-	shouldRevokeAll := false
-	now := time.Now()
-
-	txErr := db.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
-		matched, lookupErr := findRefreshSessionForUpdate(tx, decoded, refreshToken, existing)
-		if lookupErr != nil {
-			if lookupErr == gorm.ErrRecordNotFound {
-				return ErrUsedRefreshToken.Error()
-			}
-			return lookupErr
-		}
-		if !matched {
-			shouldRevokeAll = shouldRevokeAllOnRefreshMismatch(existing, now)
-			return ErrUsedRefreshToken.Error()
-		}
-
-		if existing.IsRevoked {
-			shouldRevokeAll = true
-			return ErrUsedRefreshToken.Error()
-		}
-		if existing.ExpiresAt.Unix() <= now.Unix() {
-			return ErrUsedRefreshToken.Error()
-		}
-		if (existing.SessionType == entities.SessionTypeDesktop) != desktop {
-			return ErrUsedRefreshToken.Error()
-		}
-		if desktop {
-			existing.ExpiresAt = now.Add(DesktopSessionTTL)
-		}
-
-		user := &entities.User{}
-		if err := tx.WithContext(c.Request.Context()).Where("id = ?", decoded.Subject).First(user).Error; err != nil {
-			return err
-		}
-		if err := CheckUserLoginAllowance(user); err != nil {
-			shouldRevokeAll = true
-			return err.Error()
-		}
-
-		generatedRefresh, genErr := generateRefreshTokenWithSession(getRefreshTokenSecret(), decoded.Subject.String(), existing.ID, existing.ExpiresAt.Unix())
-		if genErr != nil {
-			return genErr.Error()
-		}
-		newRefresh = generatedRefresh
-		aexp = cappedAccessTokenExpiry(now, existing.ExpiresAt)
-		generatedIdentity, generatedJTI, genErr := generateIdentityTokenWithSession(getIdentityTokenSecret(), decoded.Subject.String(), existing.ID, aexp)
-		if genErr != nil {
-			return genErr.Error()
-		}
-		identityToken = generatedIdentity
-		jti = generatedJTI
-
-		updates := map[string]any{
-			"token_hash":   util.HashToken(newRefresh),
-			"token":        "",
-			"last_used_at": now,
-			"client_ip":    c.ClientIP(),
-			"user_agent":   c.Request.UserAgent(),
-		}
-		if desktop {
-			updates["expires_at"] = existing.ExpiresAt
-		}
-		return tx.Model(&entities.RefreshToken{}).Where("id = ?", existing.ID).Updates(updates).Error
-	})
-	if txErr != nil {
-		if shouldRevokeAll {
-			_ = RevokeAllSessionsForUser(c.Request.Context(), decoded.Subject)
-		}
-		if txErr.Error() == ErrUsedRefreshToken.String() {
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventTokenRefreshFailed, UserID: &decoded.Subject, IPAddress: c.ClientIP(), UserAgent: c.Request.UserAgent(), Success: false, ErrorReason: "used_refresh_token"})
-			return nil, ErrUsedRefreshToken
-		}
-		if txErr.Error() == ErrUserBanned.String() {
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventTokenRefreshFailed, UserID: &decoded.Subject, IPAddress: c.ClientIP(), UserAgent: c.Request.UserAgent(), Success: false, ErrorReason: "user_banned"})
-			return nil, ErrUserBanned
-		}
-		return nil, errors.NewDBErrorFromError(txErr)
-	}
-
-	_ = setAccessTokenAllowlist(c.Request.Context(), jti, existing.ID, aexp)
-	_ = db.DB.WithContext(c.Request.Context()).Create(&entities.AccessTokenJTI{UserID: decoded.Subject, SessionID: existing.ID, JTIHash: util.HashToken(jti), ExpiresAt: time.Unix(aexp, 0)}).Error
-	logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventTokenRefresh, UserID: &decoded.Subject, IPAddress: c.ClientIP(), UserAgent: c.Request.UserAgent(), Success: true, Details: map[string]any{"session_id": existing.ID.String()}})
-
-	return &TokenPair{RefreshToken: newRefresh, IdenityToken: identityToken, ExpiresAt: aexp, SessionID: existing.ID}, nil
-}
-
-func refreshTokenMatchesSession(session *entities.RefreshToken, refreshToken string, refreshHash string) bool {
-	if session == nil {
-		return false
-	}
-	return session.TokenHash != "" && session.TokenHash == refreshHash
-}
-
-func findRefreshSessionForUpdate(tx *gorm.DB, decoded *decodedToken, refreshToken string, existing *entities.RefreshToken) (bool, error) {
-	lockedTx := tx.Clauses(clause.Locking{Strength: "UPDATE"})
-	session, matched, err := findRefreshSession(lockedTx, decoded, refreshToken, true)
-	if err != nil {
-		return false, err
-	}
-	*existing = *session
-	return matched, nil
-}
-
-func findRefreshSession(tx *gorm.DB, decoded *decodedToken, refreshToken string, preferSessionID bool) (*entities.RefreshToken, bool, error) {
-	refreshHash := util.HashToken(refreshToken)
-	if preferSessionID && decoded.SID != uuid.Nil {
-		existing := &entities.RefreshToken{}
-		if res := tx.Where("id = ? AND user_id = ?", decoded.SID, decoded.Subject).First(existing); res.Error != nil {
-			return nil, false, res.Error
-		}
-		return existing, refreshTokenMatchesSession(existing, refreshToken, refreshHash), nil
-	}
-
-	existing := &entities.RefreshToken{}
-	if res := tx.Where("user_id = ? AND token_hash = ?", decoded.Subject, refreshHash).First(existing); res.Error != nil {
-		return nil, false, res.Error
-	}
-	return existing, true, nil
-}
-
-func extractBearerIdentityToken(ctx *gin.Context) string {
-	authHeader := ctx.GetHeader("Authorization")
-	if authHeader == "" {
-		return ""
-	}
-
-	parts := strings.Fields(authHeader)
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-		return ""
-	}
-
-	return parts[1]
-}
-
-func decodeBearerIdentityToken(ctx *gin.Context) (*decodedToken, *errors.RstError) {
-	identityToken := extractBearerIdentityToken(ctx)
-	if identityToken == "" {
-		return nil, ErrInvalidToken
-	}
-
-	decoded, err := decodeToken(getIdentityTokenSecret(), identityToken, "ruehrstaat.org")
-	if err != nil {
-		return nil, err
-	}
-
-	if decoded.JTI == "" || decoded.SID == uuid.Nil {
-		return nil, ErrInvalidToken
-	}
-
-	if ok := checkAccessTokenAllowlist(ctx.Request.Context(), decoded.JTI, decoded.SID, decoded.Subject); !ok {
-		return nil, ErrInvalidToken
-	}
-
-	return decoded, nil
-}
-
 func loadAuthorizedUser(ctx *gin.Context, userID uuid.UUID) (*entities.User, *errors.RstError) {
 	user := &entities.User{}
 	if res := db.DB.WithContext(ctx.Request.Context()).Where("id = ?", userID).First(user); res.Error != nil {
@@ -596,105 +271,93 @@ func loadAuthorizedUser(ctx *gin.Context, userID uuid.UUID) (*entities.User, *er
 	return user, nil
 }
 
-func RequireSessionBoundAuth(ctx *gin.Context) (*entities.User, *errors.RstError) {
-	if allowsBearerOnlyNonBrowserRequest(ctx.Request) {
-		decoded, err := decodeBearerIdentityToken(ctx)
-		if err != nil {
-			return nil, ErrUnauthorized
-		}
-
-		session, _, sessionErr := findRefreshSession(db.DB.WithContext(ctx.Request.Context()), decoded, "", true)
-		if sessionErr != nil || !isActiveServiceSession(session, time.Now()) {
-			return nil, ErrUnauthorized
-		}
-
-		user, userErr := loadAuthorizedUser(ctx, decoded.Subject)
-		if userErr != nil {
-			return nil, ErrUnauthorized
-		}
-
-		return user, nil
-	}
-
-	if err := ValidateCookieAuthRequest(ctx.Request); err != nil {
+// requireSessionTypes returns the request's access-token session if it is of one of the types.
+func requireSessionTypes(ctx *gin.Context, types ...string) (*noxauth.Principal, *errors.RstError) {
+	p, err := requestPrincipal(ctx)
+	if err != nil {
 		return nil, err
 	}
-
-	decoded, err := decodeBearerIdentityToken(ctx)
-	if err != nil {
+	if p == nil || !slices.Contains(types, p.SessionType) {
 		return nil, ErrUnauthorized
 	}
-
-	refreshDecoded, _, sessionErr := requireCurrentBrowserSession(ctx)
-	if sessionErr != nil {
-		return nil, sessionErr
-	}
-	if refreshDecoded.Subject != decoded.Subject || refreshDecoded.SID != decoded.SID {
-		return nil, ErrUnauthorized
-	}
-
-	user, userErr := loadAuthorizedUser(ctx, decoded.Subject)
-	if userErr != nil {
-		return nil, ErrUnauthorized
-	}
-
-	return user, nil
+	addUserToSentry(principalSession(p).user, ctx)
+	return p, nil
 }
 
+// requireBoundBrowserSession authenticates a website request: the access token of a browser
+// session, sent together with that same session's refresh cookie.
+func requireBoundBrowserSession(ctx *gin.Context) (*noxauth.Principal, *errors.RstError) {
+	p, err := requireSessionTypes(ctx, entities.SessionTypeBrowser)
+	if err != nil {
+		return nil, err
+	}
+	refreshToken, cookieErr := ctx.Cookie(refreshCookieName)
+	if cookieErr != nil {
+		return nil, ErrUnauthorized
+	}
+	cookieSession, current, lookupErr := findSessionByRefreshToken(db.DB.WithContext(ctx.Request.Context()), refreshToken, false)
+	if lookupErr != nil {
+		_ = ctx.Error(lookupErr)
+		return nil, ErrServer
+	}
+	if cookieSession == nil || !current || cookieSession.ID != principalSession(p).session.ID {
+		return nil, ErrUnauthorized
+	}
+	return p, nil
+}
+
+func RequireSessionBoundAuth(ctx *gin.Context) (*entities.User, *errors.RstError) {
+	p, err := requireBoundBrowserSession(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return principalSession(p).user, nil
+}
+
+// RequireCurrentBrowserSession authenticates with the refresh cookie alone, for browser
+// navigations that carry no access token (the Discord link callback).
 func RequireCurrentBrowserSession(ctx *gin.Context) (*entities.User, *entities.RefreshToken, *errors.RstError) {
-	decoded, session, err := requireCurrentBrowserSession(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	user, userErr := loadAuthorizedUser(ctx, decoded.Subject)
-	if userErr != nil {
-		return nil, nil, ErrUnauthorized
-	}
-
-	return user, session, nil
-}
-
-func RequireFreshBrowserSession(ctx *gin.Context) (*entities.User, *entities.RefreshToken, *errors.RstError) {
-	user, session, err := RequireCurrentBrowserSession(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !hasRecentBrowserSessionAuthTime(session.AuthTime, time.Now()) {
-		return nil, nil, ErrRecentAuthenticationRequired
-	}
-
-	return user, session, nil
-}
-
-func requireCurrentBrowserSession(ctx *gin.Context) (*decodedToken, *entities.RefreshToken, *errors.RstError) {
-	if err := ValidateCookieAuthRequest(ctx.Request); err != nil {
-		return nil, nil, err
-	}
-
-	refreshToken, cookieErr := ctx.Cookie("refresh_token")
+	refreshToken, cookieErr := ctx.Cookie(refreshCookieName)
 	if cookieErr != nil {
 		return nil, nil, ErrUnauthorized
 	}
-
-	refreshDecoded, decodeErr := decodeToken(getRefreshTokenSecret(), refreshToken, "ruehrstaat.org")
-	if decodeErr != nil || refreshDecoded.SID == uuid.Nil {
+	session, current, err := findSessionByRefreshToken(db.DB.WithContext(ctx.Request.Context()), refreshToken, false)
+	if err != nil {
+		_ = ctx.Error(err)
+		return nil, nil, ErrServer
+	}
+	if session == nil || !current || session.IsRevoked || !session.ExpiresAt.After(time.Now()) || session.SessionType != entities.SessionTypeBrowser {
 		return nil, nil, ErrUnauthorized
 	}
 
-	session, matched, sessionErr := findRefreshSession(db.DB.WithContext(ctx.Request.Context()), refreshDecoded, refreshToken, true)
-	if sessionErr != nil || !matched {
+	user, userErr := loadAuthorizedUser(ctx, session.UserID)
+	if userErr != nil {
 		return nil, nil, ErrUnauthorized
 	}
-	if session.IsRevoked || !session.ExpiresAt.After(time.Now()) || session.SessionType != entities.SessionTypeBrowser {
-		return nil, nil, ErrUnauthorized
-	}
-
-	return refreshDecoded, session, nil
+	return user, session, nil
 }
 
-func isActiveServiceSession(session *entities.RefreshToken, now time.Time) bool {
-	return session != nil && !session.IsRevoked && session.ExpiresAt.After(now) && session.SessionType == entities.SessionTypeService
+// RequireFreshBrowserSession is RequireSessionBoundAuth for actions that need a sign-in within
+// the last FreshBrowserSessionMaxAge.
+func RequireFreshBrowserSession(ctx *gin.Context) (*entities.User, *entities.RefreshToken, *errors.RstError) {
+	p, err := requireBoundBrowserSession(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !hasRecentBrowserSessionAuthTime(p.AuthTime, time.Now()) {
+		return nil, nil, ErrRecentAuthenticationRequired
+	}
+	session := principalSession(p)
+	return session.user, session.session, nil
+}
+
+// Extract returns the user of the request's access token, of any session type; nil without one.
+func Extract(ctx *gin.Context) *entities.User {
+	p, _ := requestPrincipal(ctx)
+	if p == nil {
+		return nil
+	}
+	return principalSession(p).user
 }
 
 func hasRecentBrowserSessionAuthTime(authTime time.Time, now time.Time) bool {
@@ -702,23 +365,6 @@ func hasRecentBrowserSessionAuthTime(authTime time.Time, now time.Time) bool {
 		return false
 	}
 	return authTime.Add(FreshBrowserSessionMaxAge).After(now)
-}
-
-func shouldRevokeAllOnRefreshMismatch(session *entities.RefreshToken, now time.Time) bool {
-	if session == nil || session.IsRevoked || !session.ExpiresAt.After(now) {
-		return false
-	}
-	if session.LastUsedAt == nil {
-		return true
-	}
-	return session.LastUsedAt.Add(RefreshReplayRaceGracePeriod).Before(now)
-}
-
-func shouldRevokeAllOnLogoutAllFailure(session *entities.RefreshToken, matched bool, now time.Time) bool {
-	if !matched {
-		return shouldRevokeAllOnRefreshMismatch(session, now)
-	}
-	return session != nil && !session.IsRevoked && session.ExpiresAt.After(now)
 }
 
 func rateLimitIdentifierWithClientIP(identifier string, clientIP string) string {
@@ -731,20 +377,6 @@ func rateLimitIdentifierWithClientIP(identifier string, clientIP string) string 
 		trimmedIP = "unknown"
 	}
 	return trimmedIdentifier + "|ip:" + trimmedIP
-}
-
-// Extracts the user from the given context by extracting the token from the Authorization header.
-func Extract(ctx *gin.Context) *entities.User {
-	decoded, err := decodeBearerIdentityToken(ctx)
-	if err != nil {
-		return nil
-	}
-	user, userErr := loadAuthorizedUser(ctx, decoded.Subject)
-	if userErr != nil {
-		return nil
-	}
-
-	return user
 }
 
 func addUserToSentry(user *entities.User, ctx *gin.Context) {
@@ -906,12 +538,4 @@ func resetFailedAttempts(c context.Context, keyPrefix string, identifier string)
 
 	key := keyPrefix + identifier
 	_ = cache.Redis.Del(c, key, key+":blocked").Err()
-}
-
-func isTrustedServiceRequest(r *http.Request) bool {
-	return r != nil && isServiceUserAgent(r.UserAgent()) && requestComesFromTrustedProxy(r)
-}
-
-func isServiceUserAgent(ua string) bool {
-	return strings.TrimSpace(ua) == "cloudflare-access"
 }

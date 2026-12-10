@@ -52,6 +52,9 @@ func TestConnectorWriteAllowed(t *testing.T) {
 
 func TestCarrierRoutesLimitDesktopSessions(t *testing.T) {
 	user := authtest.Setup(t)
+	if err := auth.InitializeSessions(nil); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/auth/passivelogin", nil)

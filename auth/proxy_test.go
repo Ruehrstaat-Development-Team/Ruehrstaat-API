@@ -3,7 +3,10 @@ package auth
 import (
 	"crypto/tls"
 	"net/http"
+	"net/http/httptest"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
 func TestRequestUsesSecureTransport(t *testing.T) {
@@ -75,113 +78,49 @@ func TestRefreshCookieSameSiteMode(t *testing.T) {
 	}
 }
 
-func TestValidateCookieAuthRequest(t *testing.T) {
+func TestOriginGuard(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("FRONTEND_URL", "https://app.example/path")
+	t.Setenv("BACKEND_URL", "https://api.example")
+	t.Setenv("CORS_ALLOWED_ORIGINS", "")
+
 	tests := []struct {
-		name        string
-		sameSite    string
-		frontend    string
-		backend     string
-		cors        string
-		origin      string
-		referer     string
-		wantErr     bool
-		wantErrCode string
+		name    string
+		method  string
+		cookie  bool
+		origin  string
+		referer string
+		want    int
 	}{
-		{name: "lax allows frontend origin", sameSite: "lax", frontend: "https://app.example/path", origin: "https://app.example", wantErr: false},
-		{name: "strict allows backend referer", sameSite: "strict", backend: "https://api.example/base", referer: "https://api.example/v1/auth/refresh", wantErr: false},
-		{name: "none allows frontend origin", sameSite: "none", frontend: "https://app.example/path", origin: "https://app.example", wantErr: false},
-		{name: "none allows backend referer", sameSite: "none", backend: "https://api.example/base", referer: "https://api.example/v1/auth/refresh", wantErr: false},
-		{name: "none allows explicit cors origin", sameSite: "none", cors: "https://spa.example", origin: "https://spa.example", wantErr: false},
-		{name: "none allows one of multiple cors origins", sameSite: "none", cors: "https://spa.example, https://app.example/path", origin: "https://app.example", wantErr: false},
-		{name: "lax rejects missing headers", sameSite: "lax", frontend: "https://app.example", wantErr: true, wantErrCode: "A4000"},
-		{name: "strict rejects mismatched origin", sameSite: "strict", frontend: "https://app.example", origin: "https://evil.example", wantErr: true, wantErrCode: "A4000"},
-		{name: "none rejects missing headers", sameSite: "none", frontend: "https://app.example", wantErr: true, wantErrCode: "A4000"},
-		{name: "none rejects mismatched origin", sameSite: "none", frontend: "https://app.example", origin: "https://evil.example", wantErr: true, wantErrCode: "A4000"},
+		{name: "allows frontend origin", method: http.MethodPost, cookie: true, origin: "https://app.example", want: http.StatusOK},
+		{name: "allows backend referer without origin", method: http.MethodPost, cookie: true, referer: "https://api.example/v1/auth/refresh", want: http.StatusOK},
+		{name: "rejects missing headers", method: http.MethodPost, cookie: true, want: http.StatusForbidden},
+		{name: "rejects foreign origin", method: http.MethodDelete, cookie: true, origin: "https://evil.example", want: http.StatusForbidden},
+		{name: "rejects foreign origin despite trusted referer", method: http.MethodPost, cookie: true, origin: "https://evil.example", referer: "https://app.example/settings", want: http.StatusForbidden},
+		{name: "ignores requests without the refresh cookie", method: http.MethodPost, origin: "https://evil.example", want: http.StatusOK},
+		{name: "ignores reads", method: http.MethodGet, cookie: true, origin: "https://evil.example", want: http.StatusOK},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("REFRESH_COOKIE_SAMESITE", tt.sameSite)
-			t.Setenv("FRONTEND_URL", tt.frontend)
-			t.Setenv("BACKEND_URL", tt.backend)
-			t.Setenv("CORS_ALLOWED_ORIGINS", tt.cors)
+			router := gin.New()
+			router.Use(OriginGuard(func(c *gin.Context, _ error) { c.AbortWithStatus(http.StatusForbidden) }))
+			router.Handle(tt.method, "/v1/auth/refresh", func(c *gin.Context) { c.Status(http.StatusOK) })
 
-			request := &http.Request{TLS: &tls.ConnectionState{Version: tls.VersionTLS13}, Header: make(http.Header)}
+			request := httptest.NewRequest(tt.method, "https://api.example/v1/auth/refresh", nil)
+			if tt.cookie {
+				request.AddCookie(&http.Cookie{Name: "refresh_token", Value: "token"})
+			}
 			if tt.origin != "" {
 				request.Header.Set("Origin", tt.origin)
 			}
 			if tt.referer != "" {
 				request.Header.Set("Referer", tt.referer)
 			}
-
-			err := ValidateCookieAuthRequest(request)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("ValidateCookieAuthRequest() error = nil, want error")
-				}
-				if err.Code() != tt.wantErrCode {
-					t.Fatalf("ValidateCookieAuthRequest() code = %q, want %q", err.Code(), tt.wantErrCode)
-				}
-				return
-			}
-
-			if err != nil {
-				t.Fatalf("ValidateCookieAuthRequest() error = %v, want nil", err)
-			}
-		})
-	}
-}
-
-func TestValidateTrustedOriginRequest(t *testing.T) {
-	tests := []struct {
-		name         string
-		frontend     string
-		backend      string
-		cors         string
-		origin       string
-		referer      string
-		secFetchSite string
-		wantErr      bool
-		wantErrCode  string
-	}{
-		{name: "allows frontend origin", frontend: "https://app.example/path", origin: "https://app.example", wantErr: false},
-		{name: "allows backend referer", backend: "https://api.example/base", referer: "https://api.example/v1/auth/quicklogin", wantErr: false},
-		{name: "allows explicit cors origin", cors: "https://spa.example", origin: "https://spa.example", wantErr: false},
-		{name: "allows requests without browser headers", frontend: "https://app.example", wantErr: false},
-		{name: "rejects browser request missing trusted origin", frontend: "https://app.example", secFetchSite: "cross-site", wantErr: true, wantErrCode: "A4000"},
-		{name: "rejects mismatched origin", frontend: "https://app.example", origin: "https://evil.example", wantErr: true, wantErrCode: "A4000"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("FRONTEND_URL", tt.frontend)
-			t.Setenv("BACKEND_URL", tt.backend)
-			t.Setenv("CORS_ALLOWED_ORIGINS", tt.cors)
-
-			request := &http.Request{TLS: &tls.ConnectionState{Version: tls.VersionTLS13}, Header: make(http.Header)}
-			if tt.origin != "" {
-				request.Header.Set("Origin", tt.origin)
-			}
-			if tt.referer != "" {
-				request.Header.Set("Referer", tt.referer)
-			}
-			if tt.secFetchSite != "" {
-				request.Header.Set("Sec-Fetch-Site", tt.secFetchSite)
-			}
-
-			err := ValidateTrustedOriginRequest(request)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("ValidateTrustedOriginRequest() error = nil, want error")
-				}
-				if err.Code() != tt.wantErrCode {
-					t.Fatalf("ValidateTrustedOriginRequest() code = %q, want %q", err.Code(), tt.wantErrCode)
-				}
-				return
-			}
-
-			if err != nil {
-				t.Fatalf("ValidateTrustedOriginRequest() error = %v, want nil", err)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, request)
+			if w.Code != tt.want {
+				t.Fatalf("status = %d, want %d", w.Code, tt.want)
 			}
 		})
 	}
@@ -206,6 +145,7 @@ func TestValidateSessionEstablishingRequest(t *testing.T) {
 		{name: "rejects browser sec fetch metadata without trusted origin", frontend: "https://app.example", userAgent: "Mozilla/5.0", accept: "application/json", secFetchSite: "same-origin", wantErr: true, wantErrCode: "A4000"},
 		{name: "allows non browser request without origin metadata", frontend: "https://app.example", userAgent: "Go-http-client/1.1", accept: "application/json", wantErr: false},
 		{name: "rejects mismatched browser origin", frontend: "https://app.example", origin: "https://evil.example", userAgent: "Mozilla/5.0", accept: "application/json", wantErr: true, wantErrCode: "A4000"},
+		{name: "rejects mismatched origin despite trusted referer", frontend: "https://app.example", origin: "https://evil.example", referer: "https://app.example/login", userAgent: "Mozilla/5.0", accept: "application/json", wantErr: true, wantErrCode: "A4000"},
 	}
 
 	for _, tt := range tests {

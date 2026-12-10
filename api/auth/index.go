@@ -383,11 +383,6 @@ func isLoginTotpClientOtpError(err *errors.RstError) bool {
 }
 
 func refreshToken(c *gin.Context) {
-	if err := auth.ValidateCookieAuthRequest(c.Request); err != nil {
-		errors.ReturnWithError(c, err)
-		return
-	}
-
 	refreshToken, cerr := c.Cookie("refresh_token")
 	if cerr != nil {
 		c.Error(cerr)
@@ -416,11 +411,6 @@ func refreshToken(c *gin.Context) {
 }
 
 func logout(c *gin.Context) {
-	if err := auth.ValidateCookieAuthRequest(c.Request); err != nil {
-		errors.ReturnWithError(c, err)
-		return
-	}
-
 	refreshToken, cerr := c.Cookie("refresh_token")
 	if cerr != nil {
 		c.Error(cerr)
@@ -430,7 +420,7 @@ func logout(c *gin.Context) {
 	}
 
 	err := auth.Logout(c, refreshToken, false)
-	if err == auth.ErrInvalidToken || err == auth.ErrInvalidAudience || err == auth.ErrUsedRefreshToken {
+	if err == auth.ErrUsedRefreshToken {
 		clearRefreshTokenCookie(c)
 		errors.ReturnWithError(c, auth.ErrInvalidToken)
 		return
@@ -445,11 +435,6 @@ func logout(c *gin.Context) {
 }
 
 func logoutAll(c *gin.Context) {
-	if err := auth.ValidateCookieAuthRequest(c.Request); err != nil {
-		errors.ReturnWithError(c, err)
-		return
-	}
-
 	refreshToken, cerr := c.Cookie("refresh_token")
 	if cerr != nil {
 		c.Error(cerr)
@@ -459,7 +444,7 @@ func logoutAll(c *gin.Context) {
 	}
 
 	err := auth.Logout(c, refreshToken, true)
-	if err == auth.ErrInvalidToken || err == auth.ErrInvalidAudience || err == auth.ErrUsedRefreshToken {
+	if err == auth.ErrUsedRefreshToken {
 		clearRefreshTokenCookie(c)
 		errors.ReturnWithError(c, auth.ErrInvalidToken)
 		return

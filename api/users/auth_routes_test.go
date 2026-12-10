@@ -1,7 +1,6 @@
 package users
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -234,50 +233,6 @@ func TestDiscordLinkCallbackRejectsMismatchedBrowserBindingWithoutConsumingState
 	}
 	if !cache.HasState("user_discord_link", "state-123") {
 		t.Fatal("oauth state was consumed on browser binding mismatch")
-	}
-}
-
-func TestSensitiveUserSessionHandlersPreserveForbiddenOriginErrors(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	t.Setenv("REFRESH_COOKIE_SAMESITE", "none")
-	t.Setenv("FRONTEND_URL", "https://app.example")
-	t.Setenv("BACKEND_URL", "https://api.example")
-
-	tests := []struct {
-		name    string
-		handler gin.HandlerFunc
-		method  string
-		target  string
-		body    string
-	}{
-		{name: "change password", handler: changePassword, method: http.MethodPatch, target: "/v1/users/password", body: `{"oldPassword":"old","newPassword":"new"}`},
-		{name: "request email change", handler: requestEmailChange, method: http.MethodPost, target: "/v1/users/change-email/request", body: `{"newEmail":"user@example.com","password":"secret"}`},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			c, _ := gin.CreateTestContext(w)
-			c.Request = httptest.NewRequest(tt.method, "https://api.example"+tt.target, strings.NewReader(tt.body))
-			c.Request.Header.Set("Content-Type", "application/json")
-
-			tt.handler(c)
-
-			if w.Code != http.StatusForbidden {
-				t.Fatalf("status = %d, want %d, body = %s", w.Code, http.StatusForbidden, w.Body.String())
-			}
-
-			var body struct {
-				Code string `json:"code"`
-				Name string `json:"name"`
-			}
-			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-				t.Fatalf("failed to decode body: %v", err)
-			}
-			if body.Code != "A4000" || body.Name != "A4000" {
-				t.Fatalf("response = %+v, want forbidden auth error", body)
-			}
-		})
 	}
 }
 

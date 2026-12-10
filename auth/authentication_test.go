@@ -3,13 +3,16 @@ package auth
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
-	"ruehrstaat-backend/db/entities"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
+	"ruehrstaat-backend/db"
+	"ruehrstaat-backend/db/entities"
+	"ruehrstaat-backend/errors"
+	"ruehrstaat-backend/util"
+
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )
 
@@ -53,29 +56,6 @@ func TestRateLimitIdentifierWithClientIP(t *testing.T) {
 				t.Fatalf("rateLimitIdentifierWithClientIP() = %q, want %q", got, tt.want)
 			}
 		})
-	}
-}
-
-func TestDecodeBearerIdentityTokenRejectsLegacyTokenWithoutSessionID(t *testing.T) {
-	t.Setenv("JWT_IDENTITY_SECRET", strings.Repeat("i", 32))
-
-	legacyToken, err := generateToken(getIdentityTokenSecret(), uuid.New().String(), time.Now().Add(time.Hour).Unix())
-	if err != nil {
-		t.Fatalf("generateToken() returned error: %v", err)
-	}
-
-	gin.SetMode(gin.TestMode)
-	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-	req := httptest.NewRequest("GET", "/", nil)
-	req.Header.Set("Authorization", "Bearer "+legacyToken)
-	ctx.Request = req
-
-	decoded, decodeErr := decodeBearerIdentityToken(ctx)
-	if decodeErr != ErrInvalidToken {
-		t.Fatalf("decodeBearerIdentityToken() error = %v, want %v", decodeErr, ErrInvalidToken)
-	}
-	if decoded != nil {
-		t.Fatalf("decodeBearerIdentityToken() decoded = %+v, want nil", decoded)
 	}
 }
 
@@ -144,102 +124,111 @@ func TestLoginOtpPasswordBindingMatches(t *testing.T) {
 	}
 }
 
-func TestShouldRevokeAllOnRefreshMismatch(t *testing.T) {
+func TestRefreshRotatesAndDetectsReuse(t *testing.T) {
+	user := setupSessions(t)
+	first, err := CreateTokenPairForUser(browserContext(http.MethodPost, "https://api.example/v1/auth/login", "", ""), user)
+	if err != nil {
+		t.Fatalf("CreateTokenPairForUser() error = %v", err)
+	}
+	desktop, err := CreateDesktopSessionForUser(desktopContext(http.MethodPost, "https://api.example/v1/auth/passivelogin", ""), user, "PC")
+	if err != nil {
+		t.Fatalf("CreateDesktopSessionForUser() error = %v", err)
+	}
+	refresh := func(token string) (*TokenPair, *errors.RstError) {
+		return Refresh(browserContext(http.MethodPost, "https://api.example/v1/auth/refresh", "", token), token)
+	}
+
+	second, err := refresh(first.RefreshToken)
+	if err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	if len(second.RefreshToken) != 64 || second.RefreshToken == first.RefreshToken || second.SessionID != first.SessionID {
+		t.Fatalf("Refresh() = %+v, want a new opaque token for the same session", second)
+	}
+
+	// Right after the rotation the old token comes from a refresh racing it: refused, nothing revoked.
+	if _, err := refresh(first.RefreshToken); err != ErrUsedRefreshToken {
+		t.Fatalf("Refresh() with the just rotated token error = %v, want %v", err, ErrUsedRefreshToken)
+	}
+	if loadSession(t, first.SessionID).IsRevoked {
+		t.Fatal("a refresh race revoked the session")
+	}
+	third, err := refresh(second.RefreshToken)
+	if err != nil {
+		t.Fatalf("Refresh() with the current token after a race error = %v", err)
+	}
+
+	// Later the replaced token is a replay: all of the user's sessions end.
+	db.DB.Model(&entities.RefreshToken{}).Where("id = ?", first.SessionID).Update("last_used_at", time.Now().Add(-time.Minute))
+	if _, err := refresh(second.RefreshToken); err != ErrUsedRefreshToken {
+		t.Fatalf("Refresh() replay error = %v, want %v", err, ErrUsedRefreshToken)
+	}
+	if !loadSession(t, first.SessionID).IsRevoked || !loadSession(t, desktop.SessionID).IsRevoked {
+		t.Fatal("a refresh token replay did not revoke all of the user's sessions")
+	}
+	if _, err := refresh(third.RefreshToken); err != ErrUsedRefreshToken {
+		t.Fatalf("Refresh() after replay error = %v, want %v", err, ErrUsedRefreshToken)
+	}
+}
+
+func TestRefreshRotatesLegacyRefreshJWTCookie(t *testing.T) {
+	user := setupSessions(t)
+
+	// Refresh cookies used to be JWTs, stored by the SHA-512 of the whole token.
+	sessionID := uuid.New()
 	now := time.Now()
-
-	tests := []struct {
-		name    string
-		session *entities.RefreshToken
-		want    bool
-	}{
-		{name: "missing session", session: nil, want: false},
-		{name: "already revoked session", session: &entities.RefreshToken{IsRevoked: true, ExpiresAt: now.Add(time.Hour)}, want: false},
-		{name: "expired session", session: &entities.RefreshToken{ExpiresAt: now.Add(-time.Second)}, want: false},
-		{name: "missing last used at", session: &entities.RefreshToken{ExpiresAt: now.Add(time.Hour)}, want: true},
-		{name: "recent rotation race", session: &entities.RefreshToken{ExpiresAt: now.Add(time.Hour), LastUsedAt: timePtr(now.Add(-(RefreshReplayRaceGracePeriod - time.Second)))}, want: false},
-		{name: "stale mismatch", session: &entities.RefreshToken{ExpiresAt: now.Add(time.Hour), LastUsedAt: timePtr(now.Add(-(RefreshReplayRaceGracePeriod + time.Second)))}, want: true},
+	legacy, signErr := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"iss": "Ruehrstaat Auth", "aud": "ruehrstaat.org", "sub": user.ID.String(), "sid": sessionID.String(),
+		"exp": now.Add(29 * 24 * time.Hour).Unix(), "iat": now.Unix(), "nbf": now.Unix(), "jti": uuid.NewString(),
+	}).SignedString([]byte(strings.Repeat("r", 32)))
+	if signErr != nil {
+		t.Fatal(signErr)
 	}
+	insertSession(t, sessionID, user.ID, entities.SessionTypeBrowser, legacy)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := shouldRevokeAllOnRefreshMismatch(tt.session, now); got != tt.want {
-				t.Fatalf("shouldRevokeAllOnRefreshMismatch() = %v, want %v", got, tt.want)
-			}
-		})
+	pair, err := Refresh(browserContext(http.MethodPost, "https://api.example/v1/auth/refresh", "", legacy), legacy)
+	if err != nil {
+		t.Fatalf("Refresh() with a legacy cookie error = %v", err)
 	}
-}
-
-func TestShouldRevokeAllOnLogoutAllFailure(t *testing.T) {
-	now := time.Now()
-
-	tests := []struct {
-		name    string
-		session *entities.RefreshToken
-		matched bool
-		want    bool
-	}{
-		{name: "mismatch with stale live session", session: &entities.RefreshToken{ExpiresAt: now.Add(time.Hour), LastUsedAt: timePtr(now.Add(-(RefreshReplayRaceGracePeriod + time.Second)))}, matched: false, want: true},
-		{name: "mismatch within rotation grace period", session: &entities.RefreshToken{ExpiresAt: now.Add(time.Hour), LastUsedAt: timePtr(now.Add(-(RefreshReplayRaceGracePeriod - time.Second)))}, matched: false, want: false},
-		{name: "matched live session with invalid state", session: &entities.RefreshToken{ExpiresAt: now.Add(time.Hour)}, matched: true, want: true},
-		{name: "matched revoked session", session: &entities.RefreshToken{IsRevoked: true, ExpiresAt: now.Add(time.Hour)}, matched: true, want: false},
-		{name: "matched expired session", session: &entities.RefreshToken{ExpiresAt: now.Add(-time.Second)}, matched: true, want: false},
+	if pair.SessionID != sessionID || len(pair.RefreshToken) != 64 {
+		t.Fatalf("Refresh() = %+v, want an opaque token for the legacy session", pair)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := shouldRevokeAllOnLogoutAllFailure(tt.session, tt.matched, now); got != tt.want {
-				t.Fatalf("shouldRevokeAllOnLogoutAllFailure() = %v, want %v", got, tt.want)
-			}
-		})
+	session := loadSession(t, sessionID)
+	if session.TokenHash != util.HashToken(pair.RefreshToken) || session.PreviousTokenHash == nil || *session.PreviousTokenHash != util.HashToken(legacy) {
+		t.Fatalf("session hashes = %q / %v, want the new token current and the legacy one previous", session.TokenHash, session.PreviousTokenHash)
+	}
+	if got, err := RequireSessionBoundAuth(browserContext(http.MethodGet, "https://api.example/v1/users/@me", pair.IdenityToken, pair.RefreshToken)); err != nil || got.ID != user.ID {
+		t.Fatalf("RequireSessionBoundAuth() after migration = %v, %v; want the user", got, err)
 	}
 }
 
-func TestIsTrustedServiceRequest(t *testing.T) {
-	tests := []struct {
-		name       string
-		trustedEnv string
-		request    *http.Request
-		want       bool
-	}{
-		{
-			name:       "rejects spoofed service user agent from untrusted remote",
-			trustedEnv: "198.51.100.10/32",
-			request: &http.Request{
-				RemoteAddr: "203.0.113.20:1234",
-				Header:     http.Header{"User-Agent": []string{"cloudflare-access"}},
-			},
-			want: false,
-		},
-		{
-			name:       "accepts service user agent from trusted remote",
-			trustedEnv: "198.51.100.10/32",
-			request: &http.Request{
-				RemoteAddr: "198.51.100.10:1234",
-				Header:     http.Header{"User-Agent": []string{"cloudflare-access"}},
-			},
-			want: true,
-		},
-		{
-			name:       "rejects trusted remote without service user agent",
-			trustedEnv: "198.51.100.10/32",
-			request: &http.Request{
-				RemoteAddr: "198.51.100.10:1234",
-				Header:     http.Header{"User-Agent": []string{"Go-http-client/1.1"}},
-			},
-			want: false,
-		},
+func TestLogoutRevokesSessions(t *testing.T) {
+	user := setupSessions(t)
+	login := func() *TokenPair {
+		pair, err := CreateTokenPairForUser(browserContext(http.MethodPost, "https://api.example/v1/auth/login", "", ""), user)
+		if err != nil {
+			t.Fatalf("CreateTokenPairForUser() error = %v", err)
+		}
+		return pair
+	}
+	first, second := login(), login()
+
+	if err := Logout(browserContext(http.MethodPost, "https://api.example/v1/auth/logout", "", first.RefreshToken), first.RefreshToken, false); err != nil {
+		t.Fatalf("Logout() error = %v", err)
+	}
+	if !loadSession(t, first.SessionID).IsRevoked || loadSession(t, second.SessionID).IsRevoked {
+		t.Fatal("Logout() did not revoke exactly its own session")
+	}
+	// The access token of a revoked session stops working at once.
+	if _, err := RequireSessionBoundAuth(browserContext(http.MethodGet, "https://api.example/v1/users/@me", first.IdenityToken, first.RefreshToken)); err != ErrUnauthorized {
+		t.Fatalf("RequireSessionBoundAuth() after logout error = %v, want %v", err, ErrUnauthorized)
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("TRUSTED_PROXIES", tt.trustedEnv)
-			if got := isTrustedServiceRequest(tt.request); got != tt.want {
-				t.Fatalf("isTrustedServiceRequest() = %v, want %v", got, tt.want)
-			}
-		})
+	third := login()
+	if err := Logout(browserContext(http.MethodPost, "https://api.example/v1/auth/logout/all", "", second.RefreshToken), second.RefreshToken, true); err != nil {
+		t.Fatalf("Logout(all) error = %v", err)
 	}
-}
-
-func timePtr(value time.Time) *time.Time {
-	return &value
+	if !loadSession(t, second.SessionID).IsRevoked || !loadSession(t, third.SessionID).IsRevoked {
+		t.Fatal("Logout(all) left a session signed in")
+	}
 }

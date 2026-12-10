@@ -217,7 +217,6 @@ type RefreshToken struct {
 
 const (
 	SessionTypeBrowser = "browser"
-	SessionTypeService = "service"
 	// A linked desktop app. Bearer-only, refreshed with a body token, and accepted only by
 	// the routes that opt in (the carrier connector and a few reads).
 	SessionTypeDesktop = "desktop"

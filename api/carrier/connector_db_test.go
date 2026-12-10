@@ -31,6 +31,9 @@ type connectorTest struct {
 
 func newConnectorTest(t *testing.T) *connectorTest {
 	user := authtest.Setup(t)
+	if err := auth.InitializeSessions(nil); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.DB.Exec(`CREATE TABLE carriers (
 		id TEXT PRIMARY KEY, created_at DATETIME, updated_at DATETIME, deleted_at DATETIME,
 		market_id TEXT NOT NULL, name TEXT NOT NULL, callsign TEXT NOT NULL,
