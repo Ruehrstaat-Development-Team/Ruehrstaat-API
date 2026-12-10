@@ -174,7 +174,7 @@ func Register(c *gin.Context, email string, password string, cmdrName string, as
 			return err.Error()
 		}
 
-		hashed, err := passwords.Hash(password)
+		hashed, err := hashPassword(password)
 		if err != nil {
 			return err
 		}
@@ -377,7 +377,7 @@ func ResetPassword(c *gin.Context, userID uuid.UUID, token string, password stri
 		return fail("invalid_otp", rstErr)
 	}
 
-	hashed, herr := passwords.Hash(password)
+	hashed, herr := hashPassword(password)
 	if herr != nil {
 		return errors.NewFromError(herr)
 	}
@@ -433,14 +433,14 @@ func ChangePassword(c *gin.Context, user *entities.User, oldPassword string, new
 		return fail("rate_limited", err)
 	}
 	// No upgrade of the old hash: it is replaced below.
-	if _, err := passwords.Verify(oldPassword, user.Password); err != nil {
+	if _, err := verifyPassword(oldPassword, user.Password); err != nil {
 		return fail("invalid_credentials", ErrInvalidCredentials)
 	}
 	if err := verifySecondFactor(c, user, otp); err != nil {
 		return fail("invalid_otp", err)
 	}
 
-	hashed, err := passwords.Hash(newPassword)
+	hashed, err := hashPassword(newPassword)
 	if err != nil {
 		return errors.NewFromError(err)
 	}

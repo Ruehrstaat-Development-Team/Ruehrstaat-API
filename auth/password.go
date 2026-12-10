@@ -27,6 +27,22 @@ var passwords = func() *noxauth.PasswordHasher {
 	return hasher
 }()
 
+// hashSlots caps concurrent password hashing: every Argon2id hash takes 64 MiB, so a burst of
+// login attempts could otherwise take as much memory as it likes.
+var hashSlots = make(chan struct{}, 4)
+
+func hashPassword(password string) (string, error) {
+	hashSlots <- struct{}{}
+	defer func() { <-hashSlots }()
+	return passwords.Hash(password)
+}
+
+func verifyPassword(password string, hash string) (bool, error) {
+	hashSlots <- struct{}{}
+	defer func() { <-hashSlots }()
+	return passwords.Verify(password, hash)
+}
+
 func validatePasswordStrength(password string) *errors.RstError {
 	if len(password) < 10 || len(password) > noxauth.MaxArgon2PasswordBytes {
 		return ErrPasswordTooWeak
@@ -57,7 +73,7 @@ func validatePasswordStrength(password string) *errors.RstError {
 // bcrypt hash) is replaced by an Argon2id one, unless the password changed in the meantime; a
 // failed upgrade does not fail the check.
 func checkPassword(ctx context.Context, user *entities.User, password string) (bool, error) {
-	needsRehash, err := passwords.Verify(password, user.Password)
+	needsRehash, err := verifyPassword(password, user.Password)
 	if err != nil {
 		// Wrong, too long (also more than 72 bytes against a bcrypt hash) or an unreadable hash.
 		return false, nil
@@ -66,7 +82,7 @@ func checkPassword(ctx context.Context, user *entities.User, password string) (b
 		return true, nil
 	}
 
-	hash, err := passwords.Hash(password)
+	hash, err := hashPassword(password)
 	if err != nil {
 		return true, err
 	}

@@ -139,7 +139,7 @@ func Login(c *gin.Context, email string, password string, otp *string) (*TokenPa
 			return nil, nil, "", err
 		}
 		// As slow as checking a real account's password, so the answer tells nothing about the email.
-		_, _ = passwords.Verify(password, "")
+		_, _ = verifyPassword(password, "")
 		logging.LogLoginFailed(email, c.ClientIP(), c.Request.UserAgent(), "user_not_found")
 		return nil, nil, "", ErrInvalidCredentials
 	}
