@@ -17,7 +17,7 @@ require (
 	github.com/lindell/go-burner-email-providers v1.0.119
 	github.com/pquerna/otp v1.5.0
 	github.com/redis/go-redis/v9 v9.24.1
-	github.com/sevenitynet/octanox v1.4.0
+	github.com/sevenitynet/octanox v1.4.1
 	golang.org/x/crypto v0.61.0
 	golang.org/x/image v0.48.0
 	golang.org/x/oauth2 v0.38.0
