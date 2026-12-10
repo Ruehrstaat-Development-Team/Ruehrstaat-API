@@ -11,7 +11,6 @@ import (
 	"ruehrstaat-backend/api/public"
 	"ruehrstaat-backend/api/users"
 	authpkg "ruehrstaat-backend/auth"
-	"ruehrstaat-backend/auth/nox"
 
 	"github.com/gin-gonic/gin"
 )
@@ -19,7 +18,7 @@ import (
 func RegisterRoutes(router *gin.RouterGroup) {
 	api := router.Group("/v1")
 	// Writes carrying the refresh cookie must come from the website; every request gets its access token's session.
-	api.Use(authpkg.OriginGuard(nox.WriteError), authpkg.Middleware)
+	api.Use(authpkg.OriginGuard(), authpkg.Middleware)
 
 	api.GET("/health", healthCheck)
 

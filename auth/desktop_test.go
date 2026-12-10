@@ -8,7 +8,6 @@ import (
 
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
-	"ruehrstaat-backend/util"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -75,19 +74,6 @@ func TestDesktopSessionLifecycle(t *testing.T) {
 	}
 	if expires := loadSession(t, pair.SessionID).ExpiresAt; expires.Before(time.Now().Add(DesktopSessionTTL - time.Minute)) {
 		t.Fatalf("expires_at = %v, want about now + %v", expires, DesktopSessionTTL)
-	}
-
-	// Each refresh slides the session, so tokens it replaced earlier must stay on record as long.
-	db.DB.Model(&entities.ConsumedRefreshToken{}).Where("session_id = ?", pair.SessionID).Update("expires_at", time.Now().Add(time.Hour))
-	if refreshed, err = RefreshDesktopSession(desktopContext(http.MethodPost, "https://api.example/v1/auth/desktop/refresh", ""), refreshed.RefreshToken); err != nil {
-		t.Fatalf("second RefreshDesktopSession() error = %v", err)
-	}
-	var first entities.ConsumedRefreshToken
-	if err := db.DB.Where("token_hash = ?", util.HashToken(pair.RefreshToken)).First(&first).Error; err != nil {
-		t.Fatalf("load consumed first token: %v", err)
-	}
-	if first.ExpiresAt.Before(time.Now().Add(DesktopSessionTTL - time.Minute)) {
-		t.Fatalf("consumed first token expires_at = %v, want the slid session expiry", first.ExpiresAt)
 	}
 
 	// Replaying the old refresh token after the grace period revokes the session.

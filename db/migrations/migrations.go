@@ -47,7 +47,6 @@ var migrations = []Migration{
 	migrationUserDropNickname,
 	migrationCommanderCargoPerCommander,
 	migrationOctanoxAuthColumns,
-	migrationConsumedRefreshTokens,
 	migrationAPITokenSHA512,
 }
 
@@ -85,10 +84,6 @@ var runtimeSchemaRequirements = []runtimeSchemaRequirement{
 			"algorithm",
 			"disabled",
 		},
-	},
-	{
-		table:   "consumed_refresh_tokens",
-		columns: []string{"token_hash", "session_id", "consumed_at", "expires_at"},
 	},
 	{
 		table:   "api_tokens",

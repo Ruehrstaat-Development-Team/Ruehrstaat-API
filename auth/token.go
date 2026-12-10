@@ -98,15 +98,6 @@ func (apiTokenStore) Lookup(ctx context.Context, userHint string, rawToken strin
 	err = db.DB.WithContext(ctx).Where("user_id = ? AND token_sha512 = ?", userID, tokenHash).First(token).Error
 	if stdErrors.Is(err, gorm.ErrRecordNotFound) {
 		token, err = verifyLegacyAPIToken(ctx, userID, rawToken, tokenHash)
-		if err == nil && token == nil {
-			// A concurrent first use may have just stored the hash, taking the row out of the
-			// legacy lookup.
-			token = &entities.ApiToken{}
-			err = db.DB.WithContext(ctx).Where("user_id = ? AND token_sha512 = ?", userID, tokenHash).First(token).Error
-			if stdErrors.Is(err, gorm.ErrRecordNotFound) {
-				token, err = nil, nil
-			}
-		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("load api token: %w", err)

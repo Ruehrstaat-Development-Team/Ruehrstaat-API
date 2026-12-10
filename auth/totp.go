@@ -46,9 +46,6 @@ func VerifyTOTPEnrollment(c *gin.Context, user *entities.User, code string) ([]s
 		return nil, ErrOTPIsNotSet
 	case stdErrors.Is(err, totp.ErrAlreadyEnrolled):
 		return nil, ErrOTPAlreadyVerified
-	case stdErrors.Is(err, totp.ErrSecretChanged):
-		// A new secret replaced the one the code is from; the code is wrong for the new one.
-		return nil, ErrInvalidOTPCode
 	}
 	return nil, noxError(c, err, ErrInvalidOTPCode)
 }
@@ -101,10 +98,7 @@ func verifySecondFactor(c *gin.Context, user *entities.User, code *string) *erro
 // codes are octanox hashes or, from before, "enc:" values of the plain code.
 type totpStore struct{}
 
-var (
-	_ totp.Store                   = totpStore{}
-	_ totp.CompareAndActivateStore = totpStore{}
-)
+var _ totp.Store = totpStore{}
 
 func (totpStore) GetSecret(ctx context.Context, subject string) (string, bool, error) {
 	id, err := uuid.Parse(subject)
@@ -136,29 +130,13 @@ func (totpStore) SavePendingSecret(ctx context.Context, subject, storedSecret st
 	})
 }
 
-// ActivateSecret is only there for totp.Store: the service activates through ActivateSecretIfMatch.
 func (totpStore) ActivateSecret(ctx context.Context, subject string, hashedBackupCodes []string) error {
-	return activatePendingSecret(ctx, subject, nil, hashedBackupCodes)
-}
-
-// ActivateSecretIfMatch activates the pending secret only if it is still the one the code was
-// checked against; a BeginEnroll in between replaced it and gets totp.ErrSecretChanged.
-func (totpStore) ActivateSecretIfMatch(ctx context.Context, subject, expectedStoredSecret string, hashedBackupCodes []string) error {
-	return activatePendingSecret(ctx, subject, &expectedStoredSecret, hashedBackupCodes)
-}
-
-// activatePendingSecret activates the pending secret, if expected is set only while it is still
-// *expected.
-func activatePendingSecret(ctx context.Context, subject string, expected *string, hashedBackupCodes []string) error {
 	return withLockedSubject(ctx, subject, func(tx *gorm.DB, user *entities.User) error {
 		if !user.OtpActive || user.OtpSecret == nil {
 			return totp.ErrNotEnrolled
 		}
 		if user.OtpVerified {
 			return totp.ErrAlreadyEnrolled
-		}
-		if expected != nil && *user.OtpSecret != *expected {
-			return totp.ErrSecretChanged
 		}
 		user.OtpVerified = true
 		user.OtpBackupCodes = pq.StringArray(hashedBackupCodes)

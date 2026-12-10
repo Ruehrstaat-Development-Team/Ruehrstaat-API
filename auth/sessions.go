@@ -169,7 +169,7 @@ func Logout(c *gin.Context, refreshToken string, all bool) *errors.RstError {
 
 	now := time.Now()
 	live := !session.IsRevoked && session.ExpiresAt.After(now)
-	if !current && !withinRefreshGrace(session, refreshToken, now) {
+	if !current && !withinRefreshGrace(session, now) {
 		// An already rotated token: handled like a replay at the refresh endpoint.
 		if live {
 			_ = sessions.RevokeAllSessions(ctx, session.UserID.String(), c.ClientIP())
@@ -246,9 +246,9 @@ func (s sessionStore) RotateSession(ctx context.Context, rawRefreshToken string,
 }
 
 // RotateSessionForTypes swaps the refresh token of a live session. Only desktop sessions slide
-// their expiry by nextTTL. Every replaced token is kept in consumed_refresh_tokens: presenting
-// the one replaced last within RefreshReplayRaceGracePeriod of the rotation is refused as a race
-// between two refreshes, any other is a replay and the manager revokes all of the user's sessions.
+// their expiry by nextTTL. The replaced token is kept as previous_token_hash: presented within
+// RefreshReplayRaceGracePeriod of the rotation it is refused as a race between two refreshes,
+// later it is a replay and the manager revokes all of the user's sessions.
 func (sessionStore) RotateSessionForTypes(ctx context.Context, rawRefreshToken string, now time.Time, newRawRefreshToken string, nextTTL time.Duration, allowedTypes []string) (*noxauth.RotateResult, error) {
 	result := &noxauth.RotateResult{Match: noxauth.MatchInvalid}
 	var blocked *errors.RstError
@@ -265,7 +265,7 @@ func (sessionStore) RotateSessionForTypes(ctx context.Context, rawRefreshToken s
 		case !session.ExpiresAt.After(now):
 			result.Match = noxauth.MatchExpired
 			return nil
-		case !current && withinRefreshGrace(session, rawRefreshToken, now):
+		case !current && withinRefreshGrace(session, now):
 			result.Match = noxauth.MatchGraceRejected
 			return nil
 		case !current:
@@ -296,16 +296,8 @@ func (sessionStore) RotateSessionForTypes(ctx context.Context, rawRefreshToken s
 		if session.SessionType == entities.SessionTypeDesktop {
 			session.ExpiresAt = now.Add(nextTTL)
 			updates["expires_at"] = session.ExpiresAt
-			// The session lives longer now, so its earlier tokens must stay detectable as long.
-			if err := tx.Model(&entities.ConsumedRefreshToken{}).Where("session_id = ?", session.ID).Update("expires_at", session.ExpiresAt).Error; err != nil {
-				return err
-			}
 		}
 		if err := tx.Model(&entities.RefreshToken{}).Where("id = ?", session.ID).Updates(updates).Error; err != nil {
-			return err
-		}
-		consumed := &entities.ConsumedRefreshToken{TokenHash: session.TokenHash, SessionID: session.ID, ConsumedAt: now, ExpiresAt: session.ExpiresAt}
-		if err := tx.Create(consumed).Error; err != nil {
 			return err
 		}
 		result.Match = noxauth.MatchCurrent
@@ -314,12 +306,6 @@ func (sessionStore) RotateSessionForTypes(ctx context.Context, rawRefreshToken s
 	})
 	if err != nil {
 		return nil, fmt.Errorf("rotate session: %w", err)
-	}
-	if result.Match == noxauth.MatchCurrent {
-		// Tokens of sessions that have expired since are no longer worth remembering.
-		if err := db.DB.WithContext(ctx).Where("expires_at < ?", now).Delete(&entities.ConsumedRefreshToken{}).Error; err != nil {
-			authLog.Printf("delete expired consumed refresh tokens: %v", err)
-		}
 	}
 	if blocked != nil {
 		// A banned or deactivated user keeps no session.
@@ -416,35 +402,32 @@ func RevokeAllSessionsForUserTx(ctx context.Context, tx *gorm.DB, userID uuid.UU
 	return tx.WithContext(ctx).Model(&entities.RefreshToken{}).Where("user_id = ?", userID).Update("is_revoked", true).Error
 }
 
-// findSessionByRefreshToken finds the session whose current (current == true) or an already
-// consumed refresh token this is; nil when there is none.
+// findSessionByRefreshToken finds the session whose current (current == true) or previous
+// refresh token this is; nil when there is none.
 func findSessionByRefreshToken(tx *gorm.DB, rawRefreshToken string, lock bool) (*entities.RefreshToken, bool, error) {
 	if rawRefreshToken == "" {
 		return nil, false, nil
 	}
 	hash := util.HashToken(rawRefreshToken)
-	for i, condition := range []string{"token_hash = ?", "id = (SELECT session_id FROM consumed_refresh_tokens WHERE token_hash = ?)"} {
-		query := tx
-		if lock {
-			query = tx.Clauses(clause.Locking{Strength: "UPDATE"})
-		}
-		session := &entities.RefreshToken{}
-		err := query.Where(condition, hash).First(session).Error
-		if err == nil {
-			return session, i == 0, nil
-		}
-		if !stdErrors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, false, err
-		}
+	query := tx
+	if lock {
+		query = tx.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
-	return nil, false, nil
+	session := &entities.RefreshToken{}
+	err := query.Where("token_hash = ? OR previous_token_hash = ?", hash, hash).First(session).Error
+	if stdErrors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return session, session.TokenHash == hash, nil
 }
 
-// withinRefreshGrace reports whether rawRefreshToken is the one the session's last rotation
-// replaced, so recently that it still comes from a refresh racing that rotation.
-func withinRefreshGrace(session *entities.RefreshToken, rawRefreshToken string, now time.Time) bool {
-	return session.PreviousTokenHash != nil && *session.PreviousTokenHash == util.HashToken(rawRefreshToken) &&
-		session.LastUsedAt != nil && !session.LastUsedAt.Add(RefreshReplayRaceGracePeriod).Before(now)
+// withinRefreshGrace reports whether the session's last rotation was so recent that its previous
+// token still comes from a refresh racing that rotation.
+func withinRefreshGrace(session *entities.RefreshToken, now time.Time) bool {
+	return session.LastUsedAt != nil && !session.LastUsedAt.Add(RefreshReplayRaceGracePeriod).Before(now)
 }
 
 func sessionRecord(session *entities.RefreshToken) noxauth.SessionRecord {

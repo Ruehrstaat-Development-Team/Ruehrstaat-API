@@ -29,9 +29,13 @@ func RefreshCookieSameSiteMode(r *http.Request) http.SameSite {
 
 // OriginGuard refuses state-changing requests that carry the refresh cookie unless their Origin
 // (or, only without one, their Referer) is one of the website's origins.
-func OriginGuard(errorWriter noxauth.ErrorWriter) gin.HandlerFunc {
+func OriginGuard() gin.HandlerFunc {
 	origins := slices.Collect(maps.Keys(AllowedOriginsFromEnv("FRONTEND_URL", "BACKEND_URL", "CORS_ALLOWED_ORIGINS")))
-	return noxauth.OriginGuard(origins, noxauth.OriginGuardOptions{CookieNames: []string{refreshCookieName}, ErrorWriter: errorWriter})
+	return noxauth.OriginGuard(origins, noxauth.OriginGuardOptions{
+		CookieNames: []string{refreshCookieName},
+		// The guard only ever refuses with octanox's ErrForbidden.
+		ErrorWriter: func(c *gin.Context, _ error) { apierrors.MiddlewareAbortWithError(c, ErrForbidden) },
+	})
 }
 
 // ValidateSessionEstablishingRequest guards the cookie-less sign-in endpoints: a browser must

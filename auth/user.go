@@ -174,7 +174,7 @@ func Register(c *gin.Context, email string, password string, cmdrName string, as
 			return err.Error()
 		}
 
-		hashed, err := hashPassword(password)
+		hashed, err := passwords.Hash(password)
 		if err != nil {
 			return err
 		}
@@ -377,22 +377,12 @@ func ResetPassword(c *gin.Context, userID uuid.UUID, token string, password stri
 		return fail("invalid_otp", rstErr)
 	}
 
-	hashed, herr := hashPassword(password)
+	hashed, herr := passwords.Hash(password)
 	if herr != nil {
 		return errors.NewFromError(herr)
 	}
 
-	var tokenErr, otpErr *errors.RstError
 	if err := user_service.WithLockedUser(c.Request.Context(), db.DB, userID, func(tx *gorm.DB, lockedUser *entities.User) error {
-		// The token is single use: a concurrent reset with it may have won.
-		if tokenErr = checkResetToken(lockedUser, token); tokenErr != nil {
-			return nil
-		}
-		// The second factor was checked, or skipped, for the TOTP state read before.
-		if lockedUser.HasTwoFactor() != user.HasTwoFactor() {
-			otpErr = ErrUserOtpMissing
-			return nil
-		}
 		lockedUser.Password = hashed
 		lockedUser.PasswordResetToken = nil
 		if err := user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, "Password", "PasswordResetToken"); err != nil {
@@ -407,12 +397,6 @@ func ResetPassword(c *gin.Context, userID uuid.UUID, token string, password stri
 			return ErrUserNotFound
 		}
 		return errors.NewDBErrorFromError(err)
-	}
-	if tokenErr != nil {
-		return fail("invalid_token", tokenErr)
-	}
-	if otpErr != nil {
-		return fail("invalid_otp", otpErr)
 	}
 
 	logging.LogPasswordReset(userID, user.Email, c.ClientIP())
@@ -429,19 +413,6 @@ func checkResetToken(user *entities.User, token string) *errors.RstError {
 	return nil
 }
 
-// changedSinceCheck compares the locked user with the snapshot a credential change checked the
-// password and second factor against. A concurrent password change wins; a concurrent TOTP
-// change needs the check again. It returns the failure reason to log and the answer.
-func changedSinceCheck(checked *entities.User, locked *entities.User) (string, *errors.RstError) {
-	if locked.Password != checked.Password {
-		return "invalid_credentials", ErrInvalidCredentials
-	}
-	if locked.HasTwoFactor() != checked.HasTwoFactor() {
-		return "invalid_otp", ErrUserOtpMissing
-	}
-	return "", nil
-}
-
 func ChangePassword(c *gin.Context, user *entities.User, oldPassword string, newPassword string, otp *string) *errors.RstError {
 	fail := func(reason string, rstErr *errors.RstError) *errors.RstError {
 		logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventPasswordChangeFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: reason})
@@ -454,24 +425,19 @@ func ChangePassword(c *gin.Context, user *entities.User, oldPassword string, new
 		return fail("rate_limited", err)
 	}
 	// No upgrade of the old hash: it is replaced below.
-	if _, err := verifyPassword(oldPassword, user.Password); err != nil {
+	if _, err := passwords.Verify(oldPassword, user.Password); err != nil {
 		return fail("invalid_credentials", ErrInvalidCredentials)
 	}
 	if err := verifySecondFactor(c, user, otp); err != nil {
 		return fail("invalid_otp", err)
 	}
 
-	hashed, err := hashPassword(newPassword)
+	hashed, err := passwords.Hash(newPassword)
 	if err != nil {
 		return errors.NewFromError(err)
 	}
 
-	var reason string
-	var lockErr *errors.RstError
 	if err := user_service.WithLockedUser(c.Request.Context(), db.DB, user.ID, func(tx *gorm.DB, lockedUser *entities.User) error {
-		if reason, lockErr = changedSinceCheck(user, lockedUser); lockErr != nil {
-			return nil
-		}
 		lockedUser.Password = hashed
 		if err := user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, "Password"); err != nil {
 			return err
@@ -482,9 +448,6 @@ func ChangePassword(c *gin.Context, user *entities.User, oldPassword string, new
 		return RevokeApiTokensForUser(c.Request.Context(), tx, lockedUser.ID)
 	}); err != nil {
 		return errors.NewDBErrorFromError(err)
-	}
-	if lockErr != nil {
-		return fail(reason, lockErr)
 	}
 
 	changePasswordLimit.reset(c, user.ID.String())
@@ -521,12 +484,7 @@ func InitiateEmailChange(c *gin.Context, user *entities.User, newEmail string, p
 	}
 	hashed := util.HashToken(token)
 
-	var reason string
-	var lockErr *errors.RstError
 	err2 := user_service.WithLockedUser(c.Request.Context(), db.DB, user.ID, func(tx *gorm.DB, lockedUser *entities.User) error {
-		if reason, lockErr = changedSinceCheck(user, lockedUser); lockErr != nil {
-			return nil
-		}
 		if err := acquireNormalizedEmailLock(tx, newEmail); err != nil {
 			return err
 		}
@@ -547,9 +505,6 @@ func InitiateEmailChange(c *gin.Context, user *entities.User, newEmail string, p
 			return ErrEmailTaken
 		}
 		return errors.NewDBErrorFromError(err2)
-	}
-	if lockErr != nil {
-		return fail(reason, lockErr)
 	}
 	changeEmailLimit.reset(c, user.ID.String())
 

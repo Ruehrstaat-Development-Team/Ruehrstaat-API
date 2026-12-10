@@ -104,7 +104,7 @@ func TestOriginGuard(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			router := gin.New()
-			router.Use(OriginGuard(func(c *gin.Context, _ error) { c.AbortWithStatus(http.StatusForbidden) }))
+			router.Use(OriginGuard())
 			router.Handle(tt.method, "/v1/auth/refresh", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 			request := httptest.NewRequest(tt.method, "https://api.example/v1/auth/refresh", nil)

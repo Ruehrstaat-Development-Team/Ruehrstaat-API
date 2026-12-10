@@ -18,7 +18,7 @@ var log = logging.Logger{Package: "auth-nox"}
 
 // BackfillPasskeyHashes sets credential_id_hash and sign_count on passkeys that lack them, so
 // octanox can find a passkey by its credential ID. It only touches rows whose hash is still
-// NULL, so it is safe to run on every start and on several instances at once. A row that cannot
+// NULL, so it is safe to run on every start. A row that cannot
 // be read is logged and left for the next start.
 func BackfillPasskeyHashes(ctx context.Context, db *gorm.DB) error {
 	var logins []entities.Fido2Login
@@ -34,7 +34,7 @@ func BackfillPasskeyHashes(ctx context.Context, db *gorm.DB) error {
 			continue
 		}
 		res := db.WithContext(ctx).Model(&entities.Fido2Login{}).
-			Where("user_id = ? AND display_name = ? AND data = ? AND credential_id_hash IS NULL", login.UserID, login.DisplayName, login.Data).
+			Where("user_id = ? AND display_name = ? AND credential_id_hash IS NULL", login.UserID, login.DisplayName).
 			Updates(map[string]any{
 				"credential_id_hash": noxwebauthn.HashCredentialID(cred.ID),
 				"sign_count":         cred.Authenticator.SignCount,

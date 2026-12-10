@@ -25,9 +25,6 @@ const passkeyMethod = "webauthn"
 // passkeys runs passkey registration and sign-in. Set by InitializePasskeys.
 var passkeys *noxwebauthn.Service
 
-// errPasskeyNameTaken is the store's answer to a second passkey of a user under the same name.
-var errPasskeyNameTaken = stdErrors.New("passkey name already used by this user")
-
 // InitializePasskeys sets up passkeys. They sign in through the login pipeline, so it runs after
 // InitializeCredentials. octanox requires user verification for registration and sign-in.
 func InitializePasskeys(secrets *noxauth.SecretBox, states noxauth.OAuthStateStore, audit noxauth.AuditSink) error {
@@ -50,11 +47,11 @@ func InitializePasskeys(secrets *noxauth.SecretBox, states noxauth.OAuthStateSto
 
 // BeginPasskeyRegistration starts adding a passkey named displayName to the user's account.
 func BeginPasskeyRegistration(c *gin.Context, user *entities.User, displayName string) (string, *protocol.CredentialCreation, *errors.RstError) {
-	taken, err := passkeyNameTaken(c.Request.Context(), user.ID, displayName)
-	if err != nil {
+	var taken int64
+	if err := db.DB.WithContext(c.Request.Context()).Model(&entities.Fido2Login{}).Where("user_id = ? AND display_name = ?", user.ID, displayName).Count(&taken).Error; err != nil {
 		return "", nil, passkeyError(c, err)
 	}
-	if taken {
+	if taken > 0 {
 		return "", nil, ErrDuplicateFidoDisplayName
 	}
 	state, options, err := passkeys.BeginRegistration(c.Request.Context(), user.ID.String(), displayName, displayName, nil)
@@ -145,8 +142,6 @@ func passkeyError(c *gin.Context, err error) *errors.RstError {
 		return ErrInvalidState
 	case stdErrors.Is(err, noxwebauthn.ErrInvalidUserHandle), stdErrors.Is(err, noxwebauthn.ErrNoCredentials):
 		return ErrInvalidUserHandle
-	case stdErrors.Is(err, errPasskeyNameTaken):
-		return ErrDuplicateFidoDisplayName
 	case stdErrors.Is(err, noxwebauthn.ErrCredentialAlreadyExists), stdErrors.As(err, &protocolErr):
 		return ErrInvalidFido2Ceremony
 	}
@@ -169,14 +164,6 @@ func resolvePasskeyUserHandle(ctx context.Context, raw []byte) (string, string, 
 	return userID.String(), name, nil
 }
 
-func passkeyNameTaken(ctx context.Context, userID uuid.UUID, displayName string) (bool, error) {
-	var count int64
-	if err := db.DB.WithContext(ctx).Model(&entities.Fido2Login{}).Where("user_id = ? AND display_name = ?", userID, displayName).Count(&count).Error; err != nil {
-		return false, fmt.Errorf("look up passkey name: %w", err)
-	}
-	return count > 0, nil
-}
-
 // passkeyStore keeps passkeys in fido2_logins, one row per user and passkey name. data holds the
 // SecretBox-encrypted credential JSON ("fenc:", as before octanox).
 type passkeyStore struct{}
@@ -192,7 +179,7 @@ func (passkeyStore) HasCredentialIDHash(ctx context.Context, credIDHash string) 
 }
 
 // CreateCredential only inserts: a passkey never replaces another one.
-func (s passkeyStore) CreateCredential(ctx context.Context, rec noxwebauthn.CredentialRecord) error {
+func (passkeyStore) CreateCredential(ctx context.Context, rec noxwebauthn.CredentialRecord) error {
 	userID, err := uuid.Parse(rec.Subject)
 	if err != nil {
 		return fmt.Errorf("store passkey: %w", err)
@@ -207,18 +194,10 @@ func (s passkeyStore) CreateCredential(ctx context.Context, rec noxwebauthn.Cred
 		SignCount:        rec.SignCount,
 		Algorithm:        rec.Algorithm,
 	}
-	insertErr := db.DB.WithContext(ctx).Create(login).Error
-	if insertErr == nil {
-		return nil
+	if err := db.DB.WithContext(ctx).Create(login).Error; err != nil {
+		return fmt.Errorf("store passkey: %w", err)
 	}
-	// Tell which of the unique keys a concurrent registration took first.
-	if taken, err := passkeyNameTaken(ctx, userID, rec.DisplayName); err == nil && taken {
-		return errPasskeyNameTaken
-	}
-	if exists, err := s.HasCredentialIDHash(ctx, hash); err == nil && exists {
-		return noxwebauthn.ErrCredentialAlreadyExists
-	}
-	return fmt.Errorf("store passkey: %w", insertErr)
+	return nil
 }
 
 // LoadCredentialsForAssertion returns all passkeys of the user, or only the named one for a
@@ -254,40 +233,27 @@ func (passkeyStore) LoadCredentialsForAssertion(ctx context.Context, subject, le
 	return records, nil
 }
 
-// UpdateCredentialAfterAssertion stores the new signature counter. It only moves the counter
-// forward (authenticators without one always send 0), so of two sign-ins with the same counter
-// only one succeeds, and never on a passkey disabled meanwhile. It also fills credential_id_hash
-// on rows the startup backfill missed.
+// UpdateCredentialAfterAssertion stores the new signature counter. It also fills
+// credential_id_hash on rows the startup backfill missed.
 func (passkeyStore) UpdateCredentialAfterAssertion(ctx context.Context, rec noxwebauthn.CredentialRecord) error {
-	query := sameCredential(ctx, rec).Where("disabled = ?", false)
-	if rec.SignCount > 0 {
-		query = query.Where("sign_count < ?", rec.SignCount)
-	} else {
-		// A counter-less sign-in must not reset a counter another sign-in has just advanced.
-		query = query.Where("sign_count = 0")
-	}
-	res := query.Updates(map[string]any{"data": rec.EncryptedData, "sign_count": rec.SignCount, "credential_id_hash": rec.CredentialIDHash})
+	res := passkeyRow(ctx, rec).Updates(map[string]any{"data": rec.EncryptedData, "sign_count": rec.SignCount, "credential_id_hash": rec.CredentialIDHash})
 	if res.Error != nil {
 		return fmt.Errorf("update passkey: %w", res.Error)
 	}
 	if res.RowsAffected == 0 {
+		// Deleted since the sign-in loaded it.
 		return noxwebauthn.ErrNoCredentials
 	}
 	return nil
 }
 
 func (passkeyStore) DisableCredential(ctx context.Context, rec noxwebauthn.CredentialRecord) error {
-	if err := sameCredential(ctx, rec).Update("disabled", true).Error; err != nil {
+	if err := passkeyRow(ctx, rec).Update("disabled", true).Error; err != nil {
 		return fmt.Errorf("disable passkey: %w", err)
 	}
 	return nil
 }
 
-// sameCredential selects the row rec was loaded from: by name, and by credential hash so a passkey
-// registered under the same name after the load is never touched. Rows from before the hash
-// backfill have none yet.
-func sameCredential(ctx context.Context, rec noxwebauthn.CredentialRecord) *gorm.DB {
-	return db.DB.WithContext(ctx).Model(&entities.Fido2Login{}).
-		Where("user_id = ? AND display_name = ?", rec.Subject, rec.DisplayName).
-		Where("credential_id_hash = ? OR credential_id_hash IS NULL", rec.CredentialIDHash)
+func passkeyRow(ctx context.Context, rec noxwebauthn.CredentialRecord) *gorm.DB {
+	return db.DB.WithContext(ctx).Model(&entities.Fido2Login{}).Where("user_id = ? AND display_name = ?", rec.Subject, rec.DisplayName)
 }

@@ -384,16 +384,6 @@ func TestPasskeyRegistration(t *testing.T) {
 		t.Fatal("a second registration of the same passkey was stored")
 	}
 
-	// The name got taken while the authenticator was asked: the stored passkey stays.
-	state, challenge = begin("Desk")
-	if err := db.DB.Create(&entities.Fido2Login{UserID: user.ID, DisplayName: "Desk", Name: "Desk", Data: "desk"}).Error; err != nil {
-		t.Fatal(err)
-	}
-	expectCode(call(endFido2Link, "end?state="+state, authtest.NewPasskey(t, nil).Register(t, challenge, true)), http.StatusConflict, "A3006")
-	if login := stored("Desk"); login == nil || login.Data != "desk" {
-		t.Fatalf("passkey after a duplicate name = %+v, want it unchanged", login)
-	}
-
 	// Without user verification nothing is stored.
 	state, challenge = begin("Key")
 	expectCode(call(endFido2Link, "end?state="+state, authtest.NewPasskey(t, nil).Register(t, challenge, false)), http.StatusBadRequest, "A1019")

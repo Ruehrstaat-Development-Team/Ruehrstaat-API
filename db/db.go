@@ -63,7 +63,6 @@ func Initialize() error {
 		err = db.WithContext(startupCtx).AutoMigrate(
 			&entities.User{},
 			&entities.RefreshToken{},
-			&entities.ConsumedRefreshToken{},
 			&entities.Fido2Login{},
 			&entities.ApiToken{},
 			&entities.Carrier{},
