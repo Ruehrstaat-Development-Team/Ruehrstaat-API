@@ -852,7 +852,7 @@ func TestQuickLogin(t *testing.T) {
 	if w := deviceCall(verifyQuickLoginToken, http.MethodPut, "quicklogin", approve, website(fresh)); w.Code != http.StatusOK {
 		t.Fatalf("approval = %d %s, want 200", w.Code, w.Body.String())
 	}
-	expectAPIError(t, deviceCall(verifyQuickLoginToken, http.MethodPut, "quicklogin", approve, website(fresh)), http.StatusUnauthorized, "A1001")
+	expectAPIError(t, deviceCall(verifyQuickLoginToken, http.MethodPut, "quicklogin", approve, website(fresh)), http.StatusBadRequest, "A1001")
 
 	// The new device's session counts as signed in when the approver signed in.
 	w := deviceCall(completeQuickLogin, http.MethodPost, "quicklogin", poll, device)
@@ -870,7 +870,7 @@ func TestQuickLogin(t *testing.T) {
 		t.Fatalf("approval = %d %s, want 200", w.Code, w.Body.String())
 	}
 	server.FastForward(5*time.Minute + time.Second)
-	expectAPIError(t, deviceCall(verifyQuickLoginToken, http.MethodPut, "quicklogin", approve, website(fresh)), http.StatusUnauthorized, "A1001")
+	expectAPIError(t, deviceCall(verifyQuickLoginToken, http.MethodPut, "quicklogin", approve, website(fresh)), http.StatusBadRequest, "A1001")
 	expectAPIError(t, deviceCall(completeQuickLogin, http.MethodPost, "quicklogin", poll, device), http.StatusBadRequest, "A5004")
 	expectAPIError(t, deviceCall(completeQuickLogin, http.MethodPost, "quicklogin", approvedPoll, device), http.StatusBadRequest, "A5004")
 }
@@ -880,7 +880,7 @@ func TestDeviceLoginRateLimits(t *testing.T) {
 		user, _ := setupDeviceLogins(t)
 		fresh, _ := websiteSession(t, user, time.Minute)
 		for range 5 {
-			expectAPIError(t, deviceCall(verifyQuickLoginToken, http.MethodPut, "quicklogin", `{"token":"AAAA-AAAA"}`, website(fresh)), http.StatusUnauthorized, "A1001")
+			expectAPIError(t, deviceCall(verifyQuickLoginToken, http.MethodPut, "quicklogin", `{"token":"AAAA-AAAA"}`, website(fresh)), http.StatusBadRequest, "A1001")
 		}
 		approve, _ := startDeviceLogin(t, requestQuickLoginToken, "quicklogin", website(nil))
 		w := deviceCall(verifyQuickLoginToken, http.MethodPut, "quicklogin", approve, website(fresh))

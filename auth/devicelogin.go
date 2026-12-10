@@ -137,7 +137,7 @@ func approveDeviceLogin(c *gin.Context, userCode string, user *entities.User, se
 		setRetryAfter(c, authErr.RetryAfter)
 		return limited
 	case stdErrors.Is(err, noxauth.ErrStateInvalid):
-		return ErrInvalidToken
+		return ErrInvalidDeviceCode
 	}
 	_ = c.Error(err)
 	return failed

@@ -18,7 +18,10 @@ var (
 // 9999 - unknown error
 
 var (
-	ErrInvalidToken            = errors.New(1001, *ErrPackageAuth, 401, "", "Invalid token")
+	ErrInvalidToken = errors.New(1001, *ErrPackageAuth, 401, "", "Invalid token")
+	// A wrong, expired or used approval code: the same code as ErrInvalidToken, but 400, because the
+	// caller's session is fine and must not be refreshed and retried.
+	ErrInvalidDeviceCode       = errors.New(1001, *ErrPackageAuth, 400, "", "Invalid token")
 	ErrInvalidEmail            = errors.New(1002, *ErrPackageAuth, 400, "", "Invalid email")
 	ErrInvalidActivationToken  = errors.New(1003, *ErrPackageAuth, 400, "", "Invalid activation token")
 	ErrInvalidResetToken       = errors.New(1004, *ErrPackageAuth, 400, "", "Invalid reset token")
