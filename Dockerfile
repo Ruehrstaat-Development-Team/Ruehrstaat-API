@@ -14,6 +14,9 @@ FROM alpine:latest AS runtime
 
 WORKDIR /app
 
+# In release mode octanox answers wildcard CORS without credentials.
+ENV GIN_MODE=release
+
 COPY --from=build /app/.bin/app ./.bin/app
 
 CMD ["./.bin/app"]
