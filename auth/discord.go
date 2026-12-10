@@ -111,7 +111,11 @@ func CompleteDiscordLogin(c *gin.Context) (*DiscordLogin, *errors.RstError) {
 		return login, noxError(c, err, ErrUserOtpWrong)
 	}
 	if outcome.Status == noxauth.StatusMFARequired {
-		login.MFAState = pendingMFAState(outcome.Challenge)
+		state, rstErr := pendingMFAState(c, user.ID.String(), "", outcome.Challenge)
+		if rstErr != nil {
+			return login, rstErr
+		}
+		login.MFAState = state
 		return login, nil
 	}
 	pair, rstErr := tokenPairFrom(outcome.Tokens)

@@ -5,10 +5,12 @@ import (
 	stdErrors "errors"
 	"fmt"
 	"os"
+	"ruehrstaat-backend/cache"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/logging"
+	"ruehrstaat-backend/util"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/getsentry/sentry-go"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	noxauth "github.com/sevenitynet/octanox/auth"
 	"github.com/sevenitynet/octanox/auth/totp"
 	"gorm.io/gorm"
@@ -160,7 +163,12 @@ func loginWithPassword(c *gin.Context, user *entities.User, password string, otp
 		return nil, "", noxError(c, err, ErrUserOtpWrong)
 	}
 	if outcome.Status == noxauth.StatusMFARequired {
-		return nil, pendingMFAState(outcome.Challenge), ErrUserOtpMissing
+		// Bind the pending login to the password it checked: a change or reset ends it.
+		state, rstErr := pendingMFAState(c, user.ID.String(), util.HashToken(user.Password), outcome.Challenge)
+		if rstErr != nil {
+			return nil, "", rstErr
+		}
+		return nil, state, ErrUserOtpMissing
 	}
 
 	pair, rstErr := tokenPairFrom(outcome.Tokens)
@@ -171,9 +179,16 @@ func loginWithPassword(c *gin.Context, user *entities.User, password string, otp
 	return pair, "", nil
 }
 
-// pendingMFAState is the state a login waiting for its TOTP code goes on with.
-func pendingMFAState(challenge *noxauth.PendingMFAChallenge) string {
-	return challenge.ChallengeID + "." + challenge.BindingToken
+// pendingMFAState records whom a login waiting for its TOTP code belongs to and returns the state
+// it goes on with. passwordHash binds it to the password the login checked; a login without a
+// password (Discord) passes "".
+func pendingMFAState(c *gin.Context, userID string, passwordHash string, challenge *noxauth.PendingMFAChallenge) (string, *errors.RstError) {
+	binding := userID + ":" + passwordHash
+	if err := cache.Redis.Set(c.Request.Context(), pendingLoginKeyPrefix+challenge.ChallengeID, binding, time.Until(challenge.ExpiresAt)).Err(); err != nil {
+		_ = c.Error(err)
+		return "", ErrServer
+	}
+	return challenge.ChallengeID + "." + challenge.BindingToken, nil
 }
 
 // CompleteLoginWithOTP finishes a login that Login answered with ErrUserOtpMissing, or a
@@ -183,6 +198,9 @@ func CompleteLoginWithOTP(c *gin.Context, state string, code string) (*TokenPair
 	challengeID, bindingToken, ok := strings.Cut(state, ".")
 	if !ok {
 		return nil, ErrInvalidState
+	}
+	if err := checkPendingLoginPassword(c, challengeID); err != nil {
+		return nil, err
 	}
 	outcome, err := loginPipeline.VerifyPendingMFA(c.Request.Context(), noxauth.VerifyPendingMFARequest{
 		ChallengeID:  challengeID,
@@ -195,6 +213,37 @@ func CompleteLoginWithOTP(c *gin.Context, state string, code string) (*TokenPair
 		return nil, noxError(c, err, ErrUserOtpWrong)
 	}
 	return tokenPairFrom(outcome.Tokens)
+}
+
+// pendingLoginKeyPrefix keys "<user id>:<util.HashToken of the password hash>" by the challenge ID
+// of a pending TOTP login, for as long as the challenge lives.
+const pendingLoginKeyPrefix = "login:pending:"
+
+// checkPendingLoginPassword refuses a pending TOTP login, like an expired one, once the user's
+// password hash is no longer the one the login checked. It runs before the code is checked, so
+// a refused login uses up no code.
+func checkPendingLoginPassword(c *gin.Context, challengeID string) *errors.RstError {
+	binding, err := cache.Redis.Get(c.Request.Context(), pendingLoginKeyPrefix+challengeID).Result()
+	if stdErrors.Is(err, redis.Nil) {
+		return ErrInvalidState
+	}
+	if err != nil {
+		_ = c.Error(err)
+		return ErrServer
+	}
+	userID, passwordHash, _ := strings.Cut(binding, ":")
+	user := &entities.User{}
+	if err := db.DB.WithContext(c.Request.Context()).Where("id = ?", userID).First(user).Error; err != nil {
+		if stdErrors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrInvalidState
+		}
+		_ = c.Error(err)
+		return ErrServer
+	}
+	if passwordHash != "" && util.HashToken(user.Password) != passwordHash {
+		return ErrInvalidState
+	}
+	return nil
 }
 
 func loadAuthorizedUser(ctx *gin.Context, userID uuid.UUID) (*entities.User, *errors.RstError) {

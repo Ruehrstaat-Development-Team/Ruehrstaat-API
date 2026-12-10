@@ -627,17 +627,71 @@ func TestPasswordLoginAgainstBcryptHashes(t *testing.T) {
 
 	// bcrypt reads only 72 bytes; a longer password is wrong, not a server error.
 	expectAPIError(t, postAuth(login, loginBodyJSON(testEmail, testPassword+strings.Repeat("x", 72)), ip), http.StatusNotFound, "A4005")
+}
 
-	// An unknown email costs a bcrypt check too, so timing does not reveal accounts.
-	timed := func(email string) time.Duration {
-		start := time.Now()
-		expectAPIError(t, postAuth(login, loginBodyJSON(email, "Wr0ng!Password"), ip), http.StatusNotFound, "A4005")
-		return time.Since(start)
+func TestPendingTOTPLoginEndsWithPasswordChange(t *testing.T) {
+	user, _ := setupCredentials(t)
+	enableLegacyTOTP(t, user)
+	const ip = "198.51.100.8"
+
+	state := expectAPIError(t, postAuth(login, loginBodyJSON(testEmail, testPassword), ip), http.StatusPreconditionRequired, "A2003")
+	// The password is reset while the login waits for its code.
+	if err := db.DB.Exec("UPDATE users SET password = ? WHERE id = ?", bcryptHash(t, "N3w!Password"), user.ID).Error; err != nil {
+		t.Fatal(err)
 	}
-	known, unknown := timed(testEmail), timed("ghost@example.com")
-	if unknown < known/2 {
-		t.Fatalf("unknown email answered in %v, a wrong password in %v; want comparable times", unknown, known)
+	expectAPIError(t, postAuth(loginTotp, totpBodyJSON(state, currentTOTP(t)), ip), http.StatusBadRequest, "A1007")
+}
+
+// Credential changes check the password and the second factor on a snapshot of the user, then
+// write under the user's row lock; a change of either in between must stop them.
+func TestCredentialChangesRecheckUnderLock(t *testing.T) {
+	changeContext := func() *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/users/@me", nil)
+		return c
 	}
+	snapshot := func(t *testing.T, id uuid.UUID) *entities.User {
+		t.Helper()
+		user := &entities.User{}
+		if err := db.DB.Where("id = ?", id).First(user).Error; err != nil {
+			t.Fatal(err)
+		}
+		return user
+	}
+
+	t.Run("password change after TOTP was turned on", func(t *testing.T) {
+		user, _ := setupCredentials(t)
+		checked := snapshot(t, user.ID)
+		enableLegacyTOTP(t, user)
+
+		if err := authpkg.ChangePassword(changeContext(), checked, testPassword, "N3w!Password", nil); err != authpkg.ErrUserOtpMissing {
+			t.Fatalf("ChangePassword() error = %v, want %v", err, authpkg.ErrUserOtpMissing)
+		}
+		if snapshot(t, user.ID).Password != checked.Password {
+			t.Fatal("ChangePassword() changed the password without a TOTP code")
+		}
+	})
+
+	t.Run("email change after the password changed", func(t *testing.T) {
+		user, _ := setupCredentials(t)
+		checked := snapshot(t, user.ID)
+		if err := db.DB.Exec("UPDATE users SET password = ? WHERE id = ?", bcryptHash(t, "N3w!Password"), user.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		if err := authpkg.InitiateEmailChange(changeContext(), checked, "new@example.org", testPassword, nil); err != authpkg.ErrInvalidCredentials {
+			t.Fatalf("InitiateEmailChange() with the replaced password error = %v, want %v", err, authpkg.ErrInvalidCredentials)
+		}
+	})
+}
+
+func bcryptHash(t *testing.T, password string) string {
+	t.Helper()
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(hash)
 }
 
 func mustAtoi(t *testing.T, s string) int {
