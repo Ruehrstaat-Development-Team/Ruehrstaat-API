@@ -9,12 +9,12 @@ import (
 	noxauth "github.com/sevenitynet/octanox/auth"
 )
 
-// NewOTPSecretBox opens TOTP secrets written by auth.OtpEncryptString ("enc:" + OTP_ENC_KEY).
+// NewOTPSecretBox opens TOTP secrets stored as "enc:" + AES-GCM under OTP_ENC_KEY.
 func NewOTPSecretBox() (*noxauth.SecretBox, error) {
 	return newSecretBox("enc:", "OTP_ENC_KEY", "OTP_ENC_KEY_V2")
 }
 
-// NewFIDOSecretBox opens passkey credentials written by util.FidoEncryptString ("fenc:" + FIDO_ENC_KEY).
+// NewFIDOSecretBox opens passkey credentials stored as "fenc:" + AES-GCM under FIDO_ENC_KEY.
 func NewFIDOSecretBox() (*noxauth.SecretBox, error) {
 	return newSecretBox("fenc:", "FIDO_ENC_KEY", "FIDO_ENC_KEY_V2")
 }

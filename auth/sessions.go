@@ -32,12 +32,15 @@ const (
 // sessions issues, refreshes and revokes all sign-ins. Set by InitializeSessions.
 var sessions *noxauth.SessionManager
 
-// InitializeSessions sets up the session manager. Access tokens keep the issuer, audience,
-// secret and algorithm of the tokens issued before, so live ones stay valid.
+// InitializeSessions sets up the session manager. Access tokens keep the issuer, audience and
+// secret of the tokens issued before, so live ones stay valid.
 func InitializeSessions(audit noxauth.AuditSink) error {
 	manager, err := noxauth.NewSessionManager(noxauth.SessionConfig{
-		AccessSecret:       []byte(os.Getenv("JWT_IDENTITY_SECRET")),
-		SigningAlg:         noxauth.AlgHS256,
+		AccessSecret: []byte(os.Getenv("JWT_IDENTITY_SECRET")),
+		SigningAlg:   noxauth.AlgHS512,
+		// Access tokens issued before HS512 are HS256. HS256 can be dropped from this list once
+		// one AccessTTL has passed since HS512 was deployed.
+		VerifySigningAlgs:  []string{noxauth.AlgHS512, noxauth.AlgHS256},
 		Issuer:             "Ruehrstaat Auth",
 		Audience:           "ruehrstaat.org",
 		AccessTTL:          time.Hour,
@@ -86,6 +89,10 @@ func requestPrincipal(c *gin.Context) (*noxauth.Principal, *errors.RstError) {
 	if !ok {
 		return nil, nil
 	}
+	if _, isSession := p.Extra.(*sessionPrincipal); !isSession {
+		// An API token's principal (AuthenticateApiToken) is no session.
+		return nil, nil
+	}
 	return p, nil
 }
 
@@ -94,7 +101,8 @@ func principalSession(p *noxauth.Principal) *sessionPrincipal {
 	return p.Extra.(*sessionPrincipal)
 }
 
-// CreateTokenPairForUser signs the user in on the website.
+// CreateTokenPairForUser creates a website session directly. Sign-ins go through loginPipeline;
+// tests use this to sign one in.
 func CreateTokenPairForUser(c *gin.Context, user *entities.User) (*TokenPair, *errors.RstError) {
 	return issueSession(c, user, entities.SessionTypeBrowser, "", browserSessionTTL)
 }

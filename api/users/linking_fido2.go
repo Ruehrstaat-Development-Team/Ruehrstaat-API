@@ -107,9 +107,14 @@ func getFido2Links(c *gin.Context) {
 		panic(res.Error)
 	}
 
-	formatted := []string{}
+	type passkey struct {
+		DisplayName string `json:"displayName"`
+		// Set when a sign-in looked like a cloned authenticator; the passkey no longer signs in.
+		Disabled bool `json:"disabled"`
+	}
+	formatted := []passkey{}
 	for _, login := range logins {
-		formatted = append(formatted, login.DisplayName)
+		formatted = append(formatted, passkey{DisplayName: login.DisplayName, Disabled: login.Disabled})
 	}
 
 	c.JSON(200, formatted)

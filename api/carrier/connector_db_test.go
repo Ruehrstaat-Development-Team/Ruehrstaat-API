@@ -7,14 +7,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"ruehrstaat-backend/auth"
 	"ruehrstaat-backend/auth/authtest"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
+	"ruehrstaat-backend/util"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // connectorTest signs a desktop app in for another user's carrier and sends connector writes
@@ -219,5 +222,73 @@ func TestCarrierOverrideKeepsOwnerForNonAdmins(t *testing.T) {
 				t.Fatalf("owner = %v, want %v", cr.OwnerID, ct.user.ID)
 			}
 		})
+	}
+}
+
+// API tokens issued before token_sha512 are checked against bcrypt once and found by their
+// SHA-512 from then on; dead tokens get one 401 body.
+func TestAPITokenAuthentication(t *testing.T) {
+	ct := newConnectorTest(t)
+	ct.exec(`CREATE TABLE api_tokens (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, is_revoked BOOLEAN NOT NULL DEFAULT false,
+		expires_at DATETIME NOT NULL, prefix TEXT NOT NULL DEFAULT '', token TEXT NOT NULL DEFAULT '', token_sha512 TEXT,
+		has_full_read_access BOOLEAN NOT NULL DEFAULT false, has_full_write_access BOOLEAN NOT NULL DEFAULT false,
+		has_read_access_to TEXT NOT NULL DEFAULT '{}', has_write_access_to TEXT NOT NULL DEFAULT '{}')`)
+	insert := func(raw string, revoked bool, expiresAt time.Time) uuid.UUID {
+		hash, err := bcrypt.GenerateFromPassword([]byte(raw), bcrypt.MinCost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := uuid.New()
+		if err := db.DB.Exec("INSERT INTO api_tokens (id, user_id, is_revoked, expires_at, prefix, token, has_full_read_access) VALUES (?, ?, ?, ?, ?, ?, true)",
+			id, ct.user.ID, revoked, expiresAt, raw[:8], string(hash)).Error; err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	get := func(raw string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "https://api.example/v1/carrier/"+ct.id.String(), nil)
+		req.Header.Set("X-RST-User-Id", ct.user.ID.String())
+		req.Header.Set("X-RST-Token", raw)
+		ct.router.ServeHTTP(w, req)
+		return w
+	}
+	sha512Of := func(id uuid.UUID) *string {
+		token := &entities.ApiToken{}
+		if err := db.DB.Where("id = ?", id).First(token).Error; err != nil {
+			t.Fatal(err)
+		}
+		return token.TokenSHA512
+	}
+
+	live := strings.Repeat("a", 64)
+	liveID := insert(live, false, time.Now().Add(time.Hour))
+	if w := get(live[:8] + strings.Repeat("b", 56)); w.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong token with the same prefix = %d", w.Code)
+	}
+	if got := sha512Of(liveID); got != nil {
+		t.Fatalf("token_sha512 after a wrong token = %q", *got)
+	}
+	if w := get(live); w.Code != http.StatusOK {
+		t.Fatalf("legacy token = %d %s", w.Code, w.Body.String())
+	}
+	if got := sha512Of(liveID); got == nil || *got != util.HashToken(live) {
+		t.Fatalf("token_sha512 after the bcrypt check = %v", got)
+	}
+	// From now on the bcrypt hash plays no part.
+	ct.exec("UPDATE api_tokens SET token = '' WHERE id = '" + liveID.String() + "'")
+	if w := get(live); w.Code != http.StatusOK {
+		t.Fatalf("token by its sha512 = %d %s", w.Code, w.Body.String())
+	}
+
+	for name, raw := range map[string]string{"revoked": strings.Repeat("c", 64), "expired": strings.Repeat("d", 64)} {
+		insert(raw, name == "revoked", time.Now().Add(map[string]time.Duration{"revoked": time.Hour, "expired": -time.Hour}[name]))
+		for range 2 { // by bcrypt, then by its sha512
+			w := get(raw)
+			var body map[string]any
+			if w.Code != http.StatusUnauthorized || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+				t.Fatalf("%s token = %d %s, want one 401 body", name, w.Code, w.Body.String())
+			}
+		}
 	}
 }

@@ -48,6 +48,7 @@ var migrations = []Migration{
 	migrationCommanderCargoPerCommander,
 	migrationOctanoxAuthColumns,
 	migrationConsumedRefreshTokens,
+	migrationAPITokenSHA512,
 }
 
 type runtimeSchemaRequirement struct {
@@ -77,17 +78,6 @@ var runtimeSchemaRequirements = []runtimeSchemaRequirement{
 		},
 	},
 	{
-		table: "access_token_jtis",
-		columns: []string{
-			"id",
-			"user_id",
-			"session_id",
-			"jti_hash",
-			"expires_at",
-			"created_at",
-		},
-	},
-	{
 		table: "fido2_logins",
 		columns: []string{
 			"credential_id_hash",
@@ -99,6 +89,10 @@ var runtimeSchemaRequirements = []runtimeSchemaRequirement{
 	{
 		table:   "consumed_refresh_tokens",
 		columns: []string{"token_hash", "session_id", "consumed_at", "expires_at"},
+	},
+	{
+		table:   "api_tokens",
+		columns: []string{"token_sha512"},
 	},
 }
 

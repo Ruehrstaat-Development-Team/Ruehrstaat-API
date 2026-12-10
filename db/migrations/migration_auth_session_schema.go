@@ -10,7 +10,7 @@ const migrationAuthSessionSchemaID = "20260403_001_auth_session_schema"
 
 var migrationAuthSessionSchema = Migration{
 	ID:       migrationAuthSessionSchemaID,
-	Desc:     "Add required auth session columns and allowlist table",
+	Desc:     "Add required auth session columns",
 	Requires: []string{"refresh_tokens"},
 	Up: func(db *gorm.DB) error {
 		refreshTokenColumns := []string{
@@ -35,22 +35,6 @@ var migrationAuthSessionSchema = Migration{
 				}
 			}
 		}
-
-		if !db.Migrator().HasTable(&entities.AccessTokenJTI{}) {
-			if err := db.Migrator().CreateTable(&entities.AccessTokenJTI{}); err != nil {
-				return err
-			}
-		}
-
-		accessTokenColumns := []string{"ID", "UserID", "SessionID", "JTIHash", "ExpiresAt", "CreatedAt"}
-		for _, column := range accessTokenColumns {
-			if !db.Migrator().HasColumn(&entities.AccessTokenJTI{}, column) {
-				if err := db.Migrator().AddColumn(&entities.AccessTokenJTI{}, column); err != nil {
-					return err
-				}
-			}
-		}
-
 		return nil
 	},
 }

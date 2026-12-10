@@ -36,8 +36,6 @@ func Initialize() error {
 	}
 
 	Redis = rdb
-
-	initializeLocking()
 	return nil
 }
 
@@ -60,24 +58,6 @@ func BeginState(category string, payload any, duration time.Duration) string {
 
 func GetState(category string, state string, payload any) bool {
 	data, err := Redis.Get(context.Background(), "state:"+category+":"+state).Result()
-	if err != nil {
-		if err == redis.Nil {
-			return false
-		}
-
-		panic(err)
-	}
-
-	err = jsoniter.Unmarshal([]byte(data), payload)
-	if err != nil {
-		panic(err)
-	}
-
-	return true
-}
-
-func EndState(category string, state string, payload any) bool {
-	data, err := Redis.GetDel(context.Background(), "state:"+category+":"+state).Result()
 	if err != nil {
 		if err == redis.Nil {
 			return false

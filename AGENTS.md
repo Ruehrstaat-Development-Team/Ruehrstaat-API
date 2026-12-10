@@ -100,8 +100,9 @@ Guidance for coding agents working in `/mnt/devdrive/Ruehrstaat/Ruehrstaat-API`.
 - Successful responses are usually `c.JSON(status, gin.H{...})` or serializer output.
 - Simple success responses commonly use a `message` field in `gin.H`.
 - Keep handlers straightforward; avoid introducing a central mega-handler file.
-- `auth/authorization.go` helpers may already write the HTTP response; respect their boolean return value.
-- User and token data are commonly pulled from Gin context through the auth helpers.
+- The auth helpers (`auth.RequireSessionBoundAuth`, `auth.RequireFreshBrowserSession`, `auth.RequireDesktopAuth`, `auth/authorization.go`, `auth.AuthenticateApiToken`) write no response; return their `*errors.RstError` with `errors.ReturnWithError`.
+- Sessions, passwords, TOTP, passkeys, Discord and device logins run on octanox (`github.com/sevenitynet/octanox/auth`); `auth/nox` holds the adapters (Redis rate limits and state, secret boxes, audit).
+- Auth env: `JWT_IDENTITY_SECRET` (32+ chars) signs access tokens (HS512; HS256 still verified) and must not be rotated casually, as frontend token references and media URLs derive from it. `OTP_ENC_KEY` / `FIDO_ENC_KEY` must be usable as 32-byte keys, or set `OTP_ENC_KEY_V2` / `FIDO_ENC_KEY_V2`. Optional `TOTP_BACKUP_PEPPER` (32+ bytes) peppers new backup code hashes. Refresh tokens are opaque; `JWT_REFRESH_SECRET` is no longer read.
 
 ## Error Handling
 - Expected application errors use `*errors.RstError` from `errors/error.go`.

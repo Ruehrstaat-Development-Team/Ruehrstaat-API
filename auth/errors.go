@@ -27,7 +27,6 @@ var (
 	ErrInvalidState            = errors.New(1007, *ErrPackageAuth, 400, "", "Invalid state")
 	ErrInvalidSession          = errors.New(1008, *ErrPackageAuth, 400, "", "Invalid session")
 	ErrInvalidUserHandle       = errors.New(1009, *ErrPackageAuth, 400, "", "Invalid user handle")
-	ErrNoActivationToken       = errors.New(1010, *ErrPackageAuth, 400, "", "No activation token")
 	ErrNoActivationState       = errors.New(1011, *ErrPackageAuth, 400, "", "No activation state")
 	ErrInvalidActivationState  = errors.New(1012, *ErrPackageAuth, 400, "", "Invalid activation state")
 	ErrEmailDidNotChange       = errors.New(1013, *ErrPackageAuth, 400, "", "Email did not change")
@@ -88,7 +87,6 @@ var (
 	ErrAdminFailedToGetFromDB    = errors.NewWithInternalMessage(8001, *ErrPackageAuth, 500, "", "Failed to get user from db", "In sentry see above error for more details.")
 	ErrAdminFailedToRegisterUser = errors.NewWithInternalMessage(8002, *ErrPackageAuth, 500, "", "Failed to register user", "In sentry see above error for more details.")
 	ErrAdminFailedToSaveToDB     = errors.NewWithInternalMessage(8003, *ErrPackageAuth, 500, "", "Failed to save user to db", "In sentry see above error for more details.")
-	ErrAdminFailedToUpdateDB     = errors.NewWithInternalMessage(8004, *ErrPackageAuth, 500, "", "Failed to update user in db", "In sentry see above error for more details.")
 
 	ErrUsedRefreshToken               = errors.New(9002, *ErrPackageAuth, 400, "", "Used refresh token")
 	ErrRegistrationDisabled           = errors.New(9003, *ErrPackageAuth, 403, "", "Registration is disabled")

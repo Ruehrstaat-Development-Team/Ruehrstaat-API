@@ -2,7 +2,11 @@ package util
 
 import (
 	"time"
+
+	"ruehrstaat-backend/logging"
 )
+
+var log = logging.Logger{Package: "util"}
 
 type TimeMeasurer struct {
 	name        string

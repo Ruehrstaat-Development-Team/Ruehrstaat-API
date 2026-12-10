@@ -73,10 +73,6 @@ func NewDBErrorFromError(err error) *RstError {
 	return &RstError{9901, *NewPackage("Database", "DB"), 500, "", err.Error(), err.Error(), &err}
 }
 
-func NewAuthErrorFromError(err error) *RstError {
-	return &RstError{9902, *NewPackage("Authentication", "Auth"), 500, "", err.Error(), err.Error(), &err}
-}
-
 // codes
 // 1xxx - invalid something
 // 2xxx - not found

@@ -181,7 +181,7 @@ func setup() (*octanox.Instance, error) {
 	// and our recovery are added after it so they stay inner and keep the request scope.
 	app := octanox.New()
 	app.SetShutdownTimeout(5 * time.Second)
-	app.ExtraCORSHeaders([]string{"X-RST-User-Id", "X-RST-Token", "X-RST-Client-Id", "X-RST-Client-Secret", auth.JournalCommanderHeader}, nil)
+	app.ExtraCORSHeaders([]string{"X-RST-User-Id", "X-RST-Token", auth.JournalCommanderHeader}, nil)
 	trustedProxies, trustedProxyErr := auth.TrustedProxiesFromEnv()
 	if trustedProxyErr != nil {
 		return nil, fmt.Errorf("startup phase http server: %w", trustedProxyErr)

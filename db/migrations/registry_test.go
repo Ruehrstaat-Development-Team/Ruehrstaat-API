@@ -30,6 +30,7 @@ func TestMigrationRegistryInvariants(t *testing.T) {
 		migrationCommanderCargoPerCommanderID:       false,
 		migrationOctanoxAuthColumnsID:               false,
 		migrationConsumedRefreshTokensID:            false,
+		migrationAPITokenSHA512ID:                   false,
 	}
 	seen := make(map[string]struct{}, len(migrations))
 

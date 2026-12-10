@@ -92,12 +92,6 @@ func GenerateRandomString(n int) (string, error) {
 	return generateRandomStringFromCharset(n, letters)
 }
 
-func GenerateReadableRandomString(n int) (string, error) {
-	// Excludes characters like 0, O, l, I, 1, etc.
-	const letters = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-	return generateRandomStringFromCharset(n, letters)
-}
-
 func generateRandomStringFromCharset(n int, charset string) (string, error) {
 	ret := make([]byte, n)
 	for i := 0; i < n; i++ {

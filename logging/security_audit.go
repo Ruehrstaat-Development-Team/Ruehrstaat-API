@@ -36,7 +36,6 @@ const (
 	Event2FADisabled           SecurityEventType = "2FA_DISABLED"
 	Event2FAFailed             SecurityEventType = "2FA_FAILED"
 	Event2FASuccess            SecurityEventType = "2FA_SUCCESS"
-	Event2FABackupCodeUsed     SecurityEventType = "2FA_BACKUP_CODE_USED"
 	EventReauthSuccess         SecurityEventType = "REAUTH_SUCCESS"
 	EventDeviceApproved        SecurityEventType = "DEVICE_APPROVED"
 	EventEmailChangeRequest    SecurityEventType = "EMAIL_CHANGE_REQUEST"
@@ -124,10 +123,6 @@ func LogSecurityEvent(event SecurityEvent) {
 	_, _ = securityLogWriter.Write(append(data, '\n'))
 }
 
-func LogLoginSuccess(userID uuid.UUID, email, ipAddress, userAgent string) {
-	LogSecurityEvent(SecurityEvent{EventType: EventLoginSuccess, UserID: &userID, Email: email, IPAddress: ipAddress, UserAgent: userAgent, Success: true})
-}
-
 func LogLoginFailed(email, ipAddress, userAgent, reason string) {
 	LogSecurityEvent(SecurityEvent{EventType: EventLoginFailed, Email: email, IPAddress: ipAddress, UserAgent: userAgent, Success: false, ErrorReason: reason})
 }
@@ -166,8 +161,4 @@ func Log2FAEnabled(userID uuid.UUID, email, ipAddress string) {
 
 func Log2FADisabled(userID uuid.UUID, email, ipAddress string) {
 	LogSecurityEvent(SecurityEvent{EventType: Event2FADisabled, UserID: &userID, Email: email, IPAddress: ipAddress, Success: true})
-}
-
-func Log2FAFailed(userID uuid.UUID, email, ipAddress, reason string) {
-	LogSecurityEvent(SecurityEvent{EventType: Event2FAFailed, UserID: &userID, Email: email, IPAddress: ipAddress, Success: false, ErrorReason: reason})
 }

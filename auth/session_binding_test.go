@@ -53,7 +53,7 @@ func insertSession(t *testing.T, id uuid.UUID, userID uuid.UUID, sessionType str
 	}
 }
 
-// legacyAccessToken is an access token as issued before octanox: no "st" or "auth_time" claim.
+// legacyAccessToken is an access token as issued before octanox: HS256, no "st" or "auth_time" claim.
 func legacyAccessToken(t *testing.T, userID uuid.UUID, sessionID *uuid.UUID) string {
 	t.Helper()
 	now := time.Now()
@@ -130,6 +130,15 @@ func TestLegacyAccessTokensTakeSessionTypeFromDatabase(t *testing.T) {
 	// Tokens from before sessions existed name none and are refused.
 	if _, _, err := RequireDesktopAuth(desktopContext(http.MethodGet, "https://api.example/v1/auth/desktop/me", legacyAccessToken(t, user.ID, nil))); err != ErrUnauthorized {
 		t.Fatalf("RequireDesktopAuth() without a session id error = %v, want %v", err, ErrUnauthorized)
+	}
+
+	// New tokens are HS512; the HS256 ones above stay valid until they expire.
+	pair, err := CreateTokenPairForUser(browserContext(http.MethodPost, "https://api.example/v1/auth/login", "", ""), user)
+	if err != nil {
+		t.Fatalf("CreateTokenPairForUser() error = %v", err)
+	}
+	if parsed, _, err := jwt.NewParser().ParseUnverified(pair.IdenityToken, jwt.MapClaims{}); err != nil || parsed.Method.Alg() != "HS512" {
+		t.Fatalf("new access token = %v, %v; want HS512", parsed, err)
 	}
 }
 

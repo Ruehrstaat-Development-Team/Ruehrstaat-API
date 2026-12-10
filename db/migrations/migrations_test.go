@@ -52,9 +52,8 @@ func TestMissingRequiredTables(t *testing.T) {
 
 func TestMissingRuntimeSchemaObjects(t *testing.T) {
 	hasTables := map[string]bool{
-		"refresh_tokens":    true,
-		"access_token_jtis": false,
-		"fido2_logins":      false,
+		"refresh_tokens": true,
+		"fido2_logins":   false,
 	}
 	hasColumns := map[string]map[string]bool{
 		"refresh_tokens": {
@@ -82,7 +81,7 @@ func TestMissingRuntimeSchemaObjects(t *testing.T) {
 		return hasColumns[table][column]
 	})
 
-	want := []string{"refresh_tokens.auth_time", "access_token_jtis", "fido2_logins", "consumed_refresh_tokens"}
+	want := []string{"refresh_tokens.auth_time", "fido2_logins", "consumed_refresh_tokens", "api_tokens"}
 	if len(got) != len(want) {
 		t.Fatalf("missingRuntimeSchemaObjects() len = %d, want %d (%v)", len(got), len(want), got)
 	}
