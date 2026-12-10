@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"ruehrstaat-backend/db/entities"
-	"ruehrstaat-backend/util"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/google/uuid"
@@ -17,6 +16,7 @@ import (
 
 func TestBackfillPasskeyHashes(t *testing.T) {
 	t.Setenv("FIDO_ENC_KEY", "abcdefghijklmnopqrstuvwxyz012345")
+	t.Setenv("FIDO_ENC_KEY_V2", "")
 	database, err := gorm.Open(sqlite.Open("file:"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -25,13 +25,18 @@ func TestBackfillPasskeyHashes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Stored the way auth.FinishFido2Register does it: jsoniter, then util.FidoEncryptString.
+	// Stored the way passkeys were before octanox: jsoniter JSON in the "fenc:" format, which the
+	// FIDO secret box writes byte for byte like the removed util.FidoEncryptString.
 	credID := []byte{0xde, 0xad, 0xbe, 0xef, 0x01}
 	plain, err := jsoniter.MarshalToString(webauthn.Credential{ID: credID, Authenticator: webauthn.Authenticator{SignCount: 7}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	encrypted, err := util.FidoEncryptString(plain)
+	box, err := NewFIDOSecretBox()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := box.Encrypt(plain)
 	if err != nil {
 		t.Fatal(err)
 	}

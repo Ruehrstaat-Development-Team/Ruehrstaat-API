@@ -108,7 +108,6 @@ func setup() (*octanox.Instance, error) {
 	log.Println("Startup phase complete: sentry")
 
 	log.Println("Startup phase: auth providers")
-	auth.InitializeWebauthn()
 	if err := auth.InitializeSessions(nox.Audit); err != nil {
 		return nil, fmt.Errorf("startup phase auth providers: %w", err)
 	}
@@ -126,7 +125,7 @@ func setup() (*octanox.Instance, error) {
 
 	log.Println("Startup phase: passkey credential hashes")
 	if err := nox.BackfillPasskeyHashes(context.Background(), db.DB); err != nil {
-		// Nothing reads the hashes yet; the next start tries again.
+		// Passkeys without a hash still sign in and get it then; the next start tries again.
 		log.Printf("Warning: Failed to backfill passkey credential hashes: %v", err)
 	} else {
 		log.Println("Startup phase complete: passkey credential hashes")
@@ -145,6 +144,10 @@ func setup() (*octanox.Instance, error) {
 	}
 
 	if err := runStartupPhase("device logins", func() error { return auth.InitializeDeviceLogins(nox.NewStateStore(cache.Redis), nox.Audit) }); err != nil {
+		return nil, err
+	}
+
+	if err := runStartupPhase("passkeys", initializePasskeys); err != nil {
 		return nil, err
 	}
 
@@ -221,6 +224,16 @@ func initializeCredentials() error {
 		return err
 	}
 	return auth.InitializeCredentials(otpSecrets, nox.NewRedisRateLimiter(cache.Redis), nox.NewRedisReplayGuard(cache.Redis), nox.NewStateStore(cache.Redis), nox.Audit)
+}
+
+// initializePasskeys sets up passkeys on Redis. New passkeys are always encrypted: without a
+// 32-byte FIDO_ENC_KEY (or FIDO_ENC_KEY_V2 next to a shorter one) the API does not start.
+func initializePasskeys() error {
+	secrets, err := nox.NewFIDOSecretBox()
+	if err != nil {
+		return err
+	}
+	return auth.InitializePasskeys(secrets, nox.NewStateStore(cache.Redis), nox.Audit)
 }
 
 func runStartupPhase(name string, fn func() error) error {

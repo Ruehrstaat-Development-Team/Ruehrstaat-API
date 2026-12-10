@@ -1,12 +1,14 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,10 +26,14 @@ import (
 
 	miniredis "github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/google/uuid"
+	jsoniter "github.com/json-iterator/go"
 	"github.com/lib/pq"
 	"github.com/pquerna/otp/totp"
 	"github.com/redis/go-redis/v9"
+	noxauth "github.com/sevenitynet/octanox/auth"
+	noxwebauthn "github.com/sevenitynet/octanox/auth/webauthn"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -893,4 +899,86 @@ func TestDeviceLoginRateLimits(t *testing.T) {
 		// The desktop app keeps polling on 429.
 		expectAPIError(t, deviceCall(completePassiveLogin, http.MethodPost, "passivelogin", poll, desktopApp), http.StatusTooManyRequests, "A9011")
 	})
+}
+
+// A passkey registered before octanox ("<user id>:<name>" handle, jsoniter JSON, "fenc:", no
+// credential hash yet) keeps signing in; the signature counter must move forward every time.
+func TestPasskeyLoginWithLegacyPasskey(t *testing.T) {
+	user, _ := setupCredentials(t)
+	enableLegacyTOTP(t, user)
+	t.Setenv("FQDN", authtest.PasskeyRPID)
+	t.Setenv("FIDO_ENC_KEY", testOTPKey)
+	t.Setenv("FIDO_ENC_KEY_V2", "")
+	box, err := nox.NewFIDOSecretBox()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var audits []string
+	if err := authpkg.InitializePasskeys(box, nox.NewStateStore(cache.Redis), func(_ context.Context, e noxauth.AuditEvent) { audits = append(audits, e.Type) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DB.AutoMigrate(&entities.Fido2Login{}); err != nil {
+		t.Fatal(err)
+	}
+
+	passkey := authtest.NewPasskey(t, []byte(user.ID.String()+":Laptop"))
+	plain, err := jsoniter.MarshalToString(passkey.Credential(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyData, err := box.Encrypt(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DB.Create(&entities.Fido2Login{UserID: user.ID, DisplayName: "Laptop", Name: "Laptop", Data: legacyData}).Error; err != nil {
+		t.Fatal(err)
+	}
+	stored := func() entities.Fido2Login {
+		var login entities.Fido2Login
+		if err := db.DB.Where("user_id = ?", user.ID).First(&login).Error; err != nil {
+			t.Fatal(err)
+		}
+		return login
+	}
+	signIn := func(signCount uint32, userVerified bool) *httptest.ResponseRecorder {
+		var started struct {
+			State   string                       `json:"state"`
+			Options protocol.CredentialAssertion `json:"options"`
+		}
+		if err := json.Unmarshal(postAuth(beginLoginFido2, "", "198.51.100.8").Body.Bytes(), &started); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/auth/login/fido2/end?state="+started.State, strings.NewReader(passkey.SignIn(t, started.Options.Response.Challenge, signCount, userVerified)))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Request.Header.Set("Origin", "https://app.example")
+		endLoginFido2(c)
+		return w
+	}
+
+	// A user-verified passkey is both factors: no TOTP step despite TOTP on the account.
+	expectSignedIn(t, signIn(5, true))
+	var amr string
+	db.DB.Raw("SELECT amr FROM refresh_tokens WHERE user_id = ?", user.ID).Scan(&amr)
+	if !strings.Contains(amr, "hwk") {
+		t.Fatalf("session amr = %q, want a passkey", amr)
+	}
+	login := stored()
+	if login.SignCount != 5 || login.CredentialIDHash == nil || *login.CredentialIDHash != noxwebauthn.HashCredentialID(passkey.ID) || login.Data == legacyData || !strings.HasPrefix(login.Data, "fenc:") {
+		t.Fatalf("passkey after sign-in = count %d, hash %v, data %q; want count 5, its hash and the credential re-encrypted", login.SignCount, login.CredentialIDHash, login.Data)
+	}
+
+	// Without user verification the passkey does not sign in and the counter stays.
+	expectAPIError(t, signIn(6, false), http.StatusBadRequest, "A1019")
+
+	// A counter that does not move forward means a cloned passkey: refused and disabled.
+	expectAPIError(t, signIn(5, true), http.StatusForbidden, "A3007")
+	if login := stored(); !login.Disabled || login.SignCount != 5 {
+		t.Fatalf("cloned passkey = disabled %v, count %d; want disabled at count 5", login.Disabled, login.SignCount)
+	}
+	if !slices.Contains(audits, noxauth.AuditCredentialCloned) {
+		t.Fatalf("audit events = %v, want %s", audits, noxauth.AuditCredentialCloned)
+	}
+	expectAPIError(t, signIn(7, true), http.StatusBadRequest, "A1009")
 }

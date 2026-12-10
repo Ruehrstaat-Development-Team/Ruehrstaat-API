@@ -5,20 +5,18 @@ import (
 	"strings"
 	"testing"
 
-	"ruehrstaat-backend/util"
-
 	noxauth "github.com/sevenitynet/octanox/auth"
 )
 
-// Values the current code encrypted must open through the octanox SecretBox.
+// Values the code before octanox encrypted must open through the octanox SecretBox.
 func TestSecretBoxReadsExistingValues(t *testing.T) {
 	key16 := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
 	key24 := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef01234567"))
 	key32 := "abcdefghijklmnopqrstuvwxyz012345"
 	otherKey32 := base64.StdEncoding.EncodeToString([]byte("ZYXWVUTSRQPONMLKJIHGFEDCBA987654"))
 
-	// TOTP secrets as the removed auth.OtpEncryptString stored them.
-	legacyOTP := func(stored string) func(string) (string, error) {
+	// Secrets as the removed auth.OtpEncryptString and util.FidoEncryptString stored them.
+	legacy := func(stored string) func(string) (string, error) {
 		return func(string) (string, error) { return stored, nil }
 	}
 
@@ -31,10 +29,10 @@ func TestSecretBoxReadsExistingValues(t *testing.T) {
 		newBox     func() (*noxauth.SecretBox, error)
 		prefix     string
 	}{
-		{"otp with a 32-byte key", "OTP_ENC_KEY", key32, "", legacyOTP("enc:r7nC62dzP7p9XPDQbNwiWMwWr/oH54tANUKJOy/bW1go5SwyQtGS8U/syi4="), NewOTPSecretBox, "enc:"},
-		{"otp with a 24-byte key and a new primary", "OTP_ENC_KEY", key24, otherKey32, legacyOTP("enc:LuuxGhdrB2ui4oyl9alO8e2CIkzX0MvXhLyR0+UM2hBhEvhS4PTouJMWbjA="), NewOTPSecretBox, "enc:"},
-		{"fido with a 32-byte key", "FIDO_ENC_KEY", key32, "", util.FidoEncryptString, NewFIDOSecretBox, "fenc:"},
-		{"fido with a 16-byte key and a new primary", "FIDO_ENC_KEY", key16, key32, util.FidoEncryptString, NewFIDOSecretBox, "fenc:"},
+		{"otp with a 32-byte key", "OTP_ENC_KEY", key32, "", legacy("enc:r7nC62dzP7p9XPDQbNwiWMwWr/oH54tANUKJOy/bW1go5SwyQtGS8U/syi4="), NewOTPSecretBox, "enc:"},
+		{"otp with a 24-byte key and a new primary", "OTP_ENC_KEY", key24, otherKey32, legacy("enc:LuuxGhdrB2ui4oyl9alO8e2CIkzX0MvXhLyR0+UM2hBhEvhS4PTouJMWbjA="), NewOTPSecretBox, "enc:"},
+		{"fido with a 32-byte key", "FIDO_ENC_KEY", key32, "", legacy("fenc:IhXsljSDgZcSsfst/8xITUJjaTZfdxk+brUyM8JdxhEsJ3OJLyXWIqIN27Q="), NewFIDOSecretBox, "fenc:"},
+		{"fido with a 16-byte key and a new primary", "FIDO_ENC_KEY", key16, key32, legacy("fenc:whpzPL87gL6ziMVLnoApkNxcZ7AJNhY/FbY71Tl2e1mhmM+WoYUuE/wDAj4="), NewFIDOSecretBox, "fenc:"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

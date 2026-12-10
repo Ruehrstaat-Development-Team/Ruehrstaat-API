@@ -5,11 +5,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"ruehrstaat-backend/util"
-
-	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/google/uuid"
-	jsoniter "github.com/json-iterator/go"
 	"github.com/lib/pq"
 	"gorm.io/gorm"
 )
@@ -238,42 +234,10 @@ type Fido2Login struct {
 	Name        string    `gorm:"type:varchar(255);not null" json:"name"`
 	Data        string    `gorm:"type:text;not null" json:"data"`
 	// Hex SHA-256 of the credential ID (octanox webauthn.HashCredentialID). NULL until the
-	// startup backfill has read the stored credential.
+	// startup backfill or the passkey's next sign-in has read the stored credential.
 	CredentialIDHash *string `gorm:"type:varchar(64);uniqueIndex" json:"credential_id_hash"`
 	SignCount        uint32  `gorm:"not null;default:0" json:"sign_count"`
 	// COSE algorithm of the public key; 0 when unknown.
 	Algorithm int  `gorm:"type:integer;not null;default:0" json:"algorithm"`
 	Disabled  bool `gorm:"not null;default:false" json:"disabled"`
-}
-
-func (u *Fido2Login) WebAuthnID() []byte {
-	return []byte(u.UserID.String() + ":" + u.DisplayName)
-}
-
-func (u *Fido2Login) WebAuthnName() string {
-	return u.DisplayName
-}
-
-func (u *Fido2Login) WebAuthnDisplayName() string {
-	return u.Name
-}
-
-func (u *Fido2Login) WebAuthnCredentials() []webauthn.Credential {
-	cred := &webauthn.Credential{}
-
-	data, err := util.FidoDecryptString(u.Data)
-	if err != nil {
-		return nil
-	}
-
-	err = jsoniter.UnmarshalFromString(data, cred)
-	if err != nil {
-		return nil
-	}
-
-	return []webauthn.Credential{*cred}
-}
-
-func (u *Fido2Login) WebAuthnIcon() string {
-	return ""
 }

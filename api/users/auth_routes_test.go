@@ -1,6 +1,7 @@
 package users
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,8 +18,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	noxwebauthn "github.com/sevenitynet/octanox/auth/webauthn"
 )
 
 func TestSensitiveUserRoutesRejectLegacyBearerOnlyIdentityTokens(t *testing.T) {
@@ -288,5 +291,119 @@ func mustExec(t *testing.T, statement string, args ...any) {
 	t.Helper()
 	if err := db.DB.Exec(statement, args...).Error; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Adding a passkey needs a recent sign-in and never replaces a stored passkey.
+func TestPasskeyRegistration(t *testing.T) {
+	user := authtest.Setup(t)
+	t.Setenv("FQDN", authtest.PasskeyRPID)
+	t.Setenv("FIDO_ENC_KEY", "abcdefghijklmnopqrstuvwxyz012345")
+	t.Setenv("FIDO_ENC_KEY_V2", "")
+	if err := auth.InitializeSessions(nil); err != nil {
+		t.Fatal(err)
+	}
+	box, err := nox.NewFIDOSecretBox()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.InitializePasskeys(box, nox.NewStateStore(cache.Redis), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DB.AutoMigrate(&entities.Fido2Login{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DB.Create(&entities.Fido2Login{UserID: user.ID, DisplayName: "Laptop", Name: "Laptop", Data: "laptop"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	signIn, _ := gin.CreateTestContext(httptest.NewRecorder())
+	signIn.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/auth/login", nil)
+	pair, rstErr := auth.CreateTokenPairForUser(signIn, user)
+	if rstErr != nil {
+		t.Fatal(rstErr.Error())
+	}
+	call := func(handler gin.HandlerFunc, target string, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/users/link/fido2/"+target, strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Request.Header.Set("Origin", "https://app.example")
+		c.Request.Header.Set("Authorization", "Bearer "+pair.IdenityToken)
+		c.Request.AddCookie(&http.Cookie{Name: "refresh_token", Value: pair.RefreshToken})
+		handler(c)
+		return w
+	}
+	expectCode := func(w *httptest.ResponseRecorder, status int, code string) {
+		t.Helper()
+		if w.Code != status || !strings.Contains(w.Body.String(), `"code":"`+code+`"`) {
+			t.Fatalf("answer = %d %s, want %d %s", w.Code, w.Body.String(), status, code)
+		}
+	}
+	begin := func(name string) (string, []byte) {
+		t.Helper()
+		w := call(beginFido2Link, "begin?display_name="+url.QueryEscape(name), "")
+		var started struct {
+			State   string                      `json:"state"`
+			Options protocol.CredentialCreation `json:"options"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &started); err != nil || started.State == "" {
+			t.Fatalf("begin %q = %d %s", name, w.Code, w.Body.String())
+		}
+		handle, _ := started.Options.Response.User.ID.(string)
+		if raw, err := base64.RawURLEncoding.DecodeString(handle); err != nil || len(raw) != 16 || started.Options.Response.AuthenticatorSelection.UserVerification != protocol.VerificationRequired {
+			t.Fatalf("registration options = user id %q, user verification %q; want 16 bytes and required", handle, started.Options.Response.AuthenticatorSelection.UserVerification)
+		}
+		return started.State, started.Options.Response.Challenge
+	}
+	stored := func(name string) *entities.Fido2Login {
+		var logins []entities.Fido2Login
+		db.DB.Where("user_id = ? AND display_name = ?", user.ID, name).Find(&logins)
+		if len(logins) == 0 {
+			return nil
+		}
+		return &logins[0]
+	}
+
+	expectCode(call(beginFido2Link, "begin?display_name=Laptop", ""), http.StatusConflict, "A3006")
+	expectCode(call(beginFido2Link, "begin?display_name="+strings.Repeat("ü", 65), ""), http.StatusBadRequest, "DTO1002")
+
+	phone := authtest.NewPasskey(t, nil)
+	state, challenge := begin("Phone")
+	if w := call(endFido2Link, "end?state="+state, phone.Register(t, challenge, true)); w.Code != http.StatusOK {
+		t.Fatalf("finish = %d %s, want the passkey stored", w.Code, w.Body.String())
+	}
+	if login := stored("Phone"); login == nil || login.CredentialIDHash == nil || *login.CredentialIDHash != noxwebauthn.HashCredentialID(phone.ID) || login.Algorithm != -7 || !strings.HasPrefix(login.Data, "fenc:") {
+		t.Fatalf("stored passkey = %+v, want its credential hash, ES256 and encrypted data", login)
+	}
+
+	// The same authenticator again, under another name.
+	state, challenge = begin("Tablet")
+	expectCode(call(endFido2Link, "end?state="+state, phone.Register(t, challenge, true)), http.StatusBadRequest, "A1019")
+	if stored("Tablet") != nil {
+		t.Fatal("a second registration of the same passkey was stored")
+	}
+
+	// The name got taken while the authenticator was asked: the stored passkey stays.
+	state, challenge = begin("Desk")
+	if err := db.DB.Create(&entities.Fido2Login{UserID: user.ID, DisplayName: "Desk", Name: "Desk", Data: "desk"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	expectCode(call(endFido2Link, "end?state="+state, authtest.NewPasskey(t, nil).Register(t, challenge, true)), http.StatusConflict, "A3006")
+	if login := stored("Desk"); login == nil || login.Data != "desk" {
+		t.Fatalf("passkey after a duplicate name = %+v, want it unchanged", login)
+	}
+
+	// Without user verification nothing is stored.
+	state, challenge = begin("Key")
+	expectCode(call(endFido2Link, "end?state="+state, authtest.NewPasskey(t, nil).Register(t, challenge, false)), http.StatusBadRequest, "A1019")
+
+	// A sign-in older than 15 minutes can neither start nor finish adding a passkey.
+	state, challenge = begin("Old")
+	db.DB.Model(&entities.RefreshToken{}).Where("id = ?", pair.SessionID).Update("auth_time", time.Now().Add(-time.Hour))
+	expectCode(call(beginFido2Link, "begin?display_name=Stale", ""), http.StatusPreconditionRequired, "A2014")
+	expectCode(call(endFido2Link, "end?state="+state, authtest.NewPasskey(t, nil).Register(t, challenge, true)), http.StatusPreconditionRequired, "A2014")
+	if stored("Old") != nil {
+		t.Fatal("a passkey was added without a recent sign-in")
 	}
 }

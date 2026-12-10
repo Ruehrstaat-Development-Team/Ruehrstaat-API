@@ -8,7 +8,6 @@ import (
 	"ruehrstaat-backend/auth"
 	"ruehrstaat-backend/cache"
 	"ruehrstaat-backend/errors"
-	"ruehrstaat-backend/logging"
 	"ruehrstaat-backend/services/locale"
 	"strings"
 	"time"
@@ -409,10 +408,10 @@ func discordLoginCallback(c *gin.Context) {
 }
 
 func beginLoginFido2(c *gin.Context) {
-	state, options, err := auth.BeginFido2Login()
+	state, options, err := auth.BeginPasskeyLogin(c)
 	if err != nil {
-		c.Error(err.Error())
-		panic(err)
+		errors.ReturnWithError(c, err)
+		return
 	}
 
 	c.JSON(200, gin.H{"state": state, "options": options})
@@ -437,53 +436,23 @@ func endLoginFido2(c *gin.Context) {
 		return
 	}
 
-	user, err := auth.FinishFido2Login(c, state, pcc)
+	token, userID, err := auth.LoginWithPasskey(c, state, pcc)
+	if err == auth.ErrUserNotActivated {
+		c.Error(err.Error())
+		activateState := cache.BeginState("resend_activate", userID, time.Minute*5)
+
+		c.JSON(err.HtmlCode(), gin.H{
+			"error": err.Message(),
+			"code":  err.Code(),
+			"name":  err.Nickname(),
+			"state": activateState,
+		})
+		return
+	}
 	if err != nil {
-		if err == auth.ErrInvalidCredentials || err == auth.ErrUserNotFound {
-			c.Error(err.Error())
-			errors.ReturnWithError(c, auth.ErrUserNotFoundOrInvalidCredentials)
-			return
-		}
-
-		if err == auth.ErrInvalidState || err == auth.ErrInvalidSession || err == auth.ErrInvalidUserHandle || err == auth.ErrInvalidFido2Ceremony {
-			errors.ReturnWithError(c, err)
-			return
-		}
-
-		c.Error(err.Error())
-		panic(err)
+		errors.ReturnWithError(c, err)
+		return
 	}
 
-	if err := auth.CheckUserLoginAllowance(user); err != nil {
-		if err == auth.ErrUserBanned {
-			errors.ReturnWithError(c, err)
-			return
-		}
-
-		if err == auth.ErrUserNotActivated {
-			c.Error(err.Error())
-			activateState := cache.BeginState("resend_activate", user.ID, time.Minute*5)
-
-			c.JSON(err.HtmlCode(), gin.H{
-				"error": err.Message(),
-				"code":  err.Code(),
-				"name":  err.Nickname(),
-				"state": activateState,
-			})
-			return
-		}
-
-		c.Error(err.Error())
-		panic(err)
-	}
-
-	token, err := auth.CreateTokenPairForUser(c, user)
-	if err != nil {
-		c.Error(err.Error())
-		panic(err)
-	}
-
-	logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventFido2LoginSuccess, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: true})
-	setRefreshTokenCookie(c, token.RefreshToken, 60*60*24*30)
-	c.JSON(200, token)
+	writeSessionTokenResponse(c, token)
 }

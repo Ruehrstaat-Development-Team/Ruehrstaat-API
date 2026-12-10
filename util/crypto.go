@@ -43,39 +43,8 @@ func ParseRequiredAESKey(envName string) ([]byte, error) {
 	return parsed, nil
 }
 
-func FidoEncryptionEnabled() bool {
-	key := ParseOptionalAESKey("FIDO_ENC_KEY")
-	return len(key) == 16 || len(key) == 24 || len(key) == 32
-}
-
 func FidoIsEncrypted(s string) bool {
 	return len(s) >= len(fidoEncPrefix) && s[:len(fidoEncPrefix)] == fidoEncPrefix
-}
-
-func FidoEncryptString(plain string) (string, error) {
-	fidoEncKey, err := ParseRequiredAESKey("FIDO_ENC_KEY")
-	if err != nil {
-		return "", err
-	}
-
-	block, err := aes.NewCipher(fidoEncKey)
-	if err != nil {
-		return "", err
-	}
-
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-
-	nonce := make([]byte, aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
-	}
-
-	ciphertext := aead.Seal(nil, nonce, []byte(plain), nil)
-	buf := append(nonce, ciphertext...)
-	return fidoEncPrefix + base64.StdEncoding.EncodeToString(buf), nil
 }
 
 func FidoDecryptString(stored string) (string, error) {

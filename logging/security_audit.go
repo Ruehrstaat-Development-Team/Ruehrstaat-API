@@ -44,7 +44,6 @@ const (
 	EventEmailChangeFailed     SecurityEventType = "EMAIL_CHANGE_FAILED"
 	EventFido2Registered       SecurityEventType = "FIDO2_REGISTERED"
 	EventFido2Removed          SecurityEventType = "FIDO2_REMOVED"
-	EventFido2LoginSuccess     SecurityEventType = "FIDO2_LOGIN_SUCCESS"
 	EventFido2LoginFailed      SecurityEventType = "FIDO2_LOGIN_FAILED"
 	EventFido2Cloned           SecurityEventType = "FIDO2_CLONED"
 	EventDiscordLinked         SecurityEventType = "DISCORD_LINKED"
