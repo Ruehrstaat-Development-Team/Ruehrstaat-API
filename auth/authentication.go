@@ -5,13 +5,11 @@ import (
 	stdErrors "errors"
 	"fmt"
 	"os"
-	"ruehrstaat-backend/cache"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/logging"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -25,25 +23,6 @@ import (
 
 const FreshBrowserSessionMaxAge = 15 * time.Minute
 const RefreshReplayRaceGracePeriod = 5 * time.Second
-
-// The check-then-increment limiter below is left only for quick and passive login, which move to
-// octanox's device flow next; everything else uses the rateLimit budgets in ratelimit.go.
-const failedAttemptCounterTTL = time.Hour
-
-const (
-	QuickLoginRequestMaxAttempts     = 10
-	QuickLoginRequestBlockDuration   = 15 * time.Minute
-	QuickLoginRequestKeyPrefix       = "rate:quicklogin:request:"
-	QuickLoginMaxAttempts            = 5
-	QuickLoginBlockDuration          = 15 * time.Minute
-	QuickLoginKeyPrefix              = "rate:quicklogin:"
-	PassiveLoginRequestMaxAttempts   = 10
-	PassiveLoginRequestBlockDuration = 15 * time.Minute
-	PassiveLoginRequestKeyPrefix     = "rate:passivelogin:request:"
-	PassiveLoginMaxAttempts          = 5
-	PassiveLoginBlockDuration        = 15 * time.Minute
-	PassiveLoginKeyPrefix            = "rate:passivelogin:"
-)
 
 func CheckUserLoginAllowance(user *entities.User) *errors.RstError {
 	if !user.IsActivated {
@@ -351,93 +330,4 @@ func addUserToSentry(user *entities.User, ctx *gin.Context) {
 	if hub != nil {
 		hub.Scope().SetUser(sentry.User{ID: user.ID.String(), Email: user.Email, IPAddress: ctx.ClientIP(), Username: user.CmdrName})
 	}
-}
-
-func checkQuickLoginRateLimit(c context.Context, userID string) *errors.RstError {
-	return checkRateLimit(c, QuickLoginKeyPrefix, userID, QuickLoginMaxAttempts, QuickLoginBlockDuration, ErrQuickloginRateLimited)
-}
-
-func checkQuickLoginRequestRateLimit(c context.Context, clientIP string) *errors.RstError {
-	return checkRateLimit(c, QuickLoginRequestKeyPrefix, clientIP, QuickLoginRequestMaxAttempts, QuickLoginRequestBlockDuration, ErrQuickloginRequestRateLimited)
-}
-
-func checkPassiveLoginRequestRateLimit(c context.Context, clientIP string) *errors.RstError {
-	return checkRateLimit(c, PassiveLoginRequestKeyPrefix, clientIP, PassiveLoginRequestMaxAttempts, PassiveLoginRequestBlockDuration, ErrPassiveLoginRequestRateLimited)
-}
-
-func checkPassiveLoginRateLimit(c context.Context, userID string) *errors.RstError {
-	return checkRateLimit(c, PassiveLoginKeyPrefix, userID, PassiveLoginMaxAttempts, PassiveLoginBlockDuration, ErrPassiveLoginRateLimited)
-}
-
-func incrementQuickLoginFailedAttempt(c context.Context, userID string) {
-	incrementFailedAttempt(c, QuickLoginKeyPrefix, userID, QuickLoginMaxAttempts, QuickLoginBlockDuration)
-}
-
-func incrementQuickLoginRequestAttempt(c context.Context, clientIP string) {
-	incrementFailedAttempt(c, QuickLoginRequestKeyPrefix, clientIP, QuickLoginRequestMaxAttempts, QuickLoginRequestBlockDuration)
-}
-
-func incrementPassiveLoginRequestAttempt(c context.Context, clientIP string) {
-	incrementFailedAttempt(c, PassiveLoginRequestKeyPrefix, clientIP, PassiveLoginRequestMaxAttempts, PassiveLoginRequestBlockDuration)
-}
-
-func incrementPassiveLoginFailedAttempt(c context.Context, userID string) {
-	incrementFailedAttempt(c, PassiveLoginKeyPrefix, userID, PassiveLoginMaxAttempts, PassiveLoginBlockDuration)
-}
-
-func resetQuickLoginFailedAttempts(c context.Context, userID string) {
-	resetFailedAttempts(c, QuickLoginKeyPrefix, userID)
-}
-
-func resetPassiveLoginFailedAttempts(c context.Context, userID string) {
-	resetFailedAttempts(c, PassiveLoginKeyPrefix, userID)
-}
-
-func checkRateLimit(c context.Context, keyPrefix string, identifier string, maxAttempts int, blockDuration time.Duration, rateLimitError *errors.RstError) *errors.RstError {
-	if cache.Redis == nil {
-		return nil
-	}
-
-	key := keyPrefix + identifier
-	blocked, err := cache.Redis.Get(c, key+":blocked").Result()
-	if err == nil && blocked == "1" {
-		return rateLimitError
-	}
-
-	attempts, err := cache.Redis.Get(c, key).Result()
-	if err == nil {
-		count, _ := strconv.Atoi(attempts)
-		if count >= maxAttempts {
-			return rateLimitError
-		}
-	}
-
-	return nil
-}
-
-func incrementFailedAttempt(c context.Context, keyPrefix string, identifier string, maxAttempts int, blockDuration time.Duration) {
-	if cache.Redis == nil {
-		return
-	}
-
-	key := keyPrefix + identifier
-	count, err := cache.Redis.Incr(c, key).Result()
-	if err != nil {
-		return
-	}
-	if count == 1 {
-		_ = cache.Redis.Expire(c, key, failedAttemptCounterTTL).Err()
-	}
-	if count >= int64(maxAttempts) {
-		_ = cache.Redis.Set(c, key+":blocked", "1", blockDuration).Err()
-	}
-}
-
-func resetFailedAttempts(c context.Context, keyPrefix string, identifier string) {
-	if cache.Redis == nil {
-		return
-	}
-
-	key := keyPrefix + identifier
-	_ = cache.Redis.Del(c, key, key+":blocked").Err()
 }

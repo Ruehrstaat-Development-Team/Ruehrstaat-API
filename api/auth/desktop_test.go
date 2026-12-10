@@ -4,14 +4,19 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"ruehrstaat-backend/auth"
 	"ruehrstaat-backend/auth/authtest"
+	"ruehrstaat-backend/auth/nox"
 	"ruehrstaat-backend/cache"
+	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
 
+	miniredis "github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 )
 
@@ -25,77 +30,131 @@ func setupSessions(t *testing.T) *entities.User {
 	return user
 }
 
-// approvedDesktopPassiveLogin runs the first two steps of linking: the app asks for a token
-// and the user approves it (the approval is written straight into Redis here).
-func approvedDesktopPassiveLogin(t *testing.T, userID string) (string, string) {
+// setupDeviceLogins wires quick and passive login the way main.go does.
+func setupDeviceLogins(t *testing.T) (*entities.User, *miniredis.Miniredis) {
 	t.Helper()
-	token, sessionID, err := auth.RequestPassiveLoginTokenForClient(t.Context(), "192.0.2.5", auth.PassiveLoginClient{Type: auth.PassiveLoginClientDesktop, DeviceName: "Gaming PC"})
-	if err != nil {
-		t.Fatalf("RequestPassiveLoginTokenForClient() error = %v", err)
+	user, server := setupCredentials(t)
+	if err := auth.InitializeDeviceLogins(nox.NewStateStore(cache.Redis), nil); err != nil {
+		t.Fatal(err)
 	}
-	if err := cache.Redis.Set(t.Context(), "state:passive_login_verified:"+token, `"`+userID+`"`, 0).Err(); err != nil {
-		t.Fatalf("failed to approve token: %v", err)
-	}
-	return token, sessionID
+	return user, server
 }
 
-func TestCompletePassiveLoginIssuesDesktopSessionInBody(t *testing.T) {
-	user := setupSessions(t)
-	token, sessionID := approvedDesktopPassiveLogin(t, user.ID.String())
+// websiteSession signs user in on the website signedInAgo ago and returns the refresh cookie and
+// the session.
+func websiteSession(t *testing.T, user *entities.User, signedInAgo time.Duration) (*http.Cookie, entities.RefreshToken) {
+	t.Helper()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/auth/login", nil)
+	pair, err := auth.CreateTokenPairForUser(c, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DB.Exec("UPDATE refresh_tokens SET auth_time = ? WHERE id = ?", time.Now().Add(-signedInAgo).Truncate(time.Second), pair.SessionID).Error; err != nil {
+		t.Fatal(err)
+	}
+	return &http.Cookie{Name: "refresh_token", Value: pair.RefreshToken}, sessionRow(t, "id = ?", pair.SessionID)
+}
 
+func sessionRow(t *testing.T, where string, args ...any) entities.RefreshToken {
+	t.Helper()
+	var session entities.RefreshToken
+	if err := db.DB.Where(where, args...).First(&session).Error; err != nil {
+		t.Fatal(err)
+	}
+	return session
+}
+
+// desktopApp sends a request the way the desktop app's API client does.
+func desktopApp(r *http.Request) {
+	r.Header.Set("User-Agent", "RuehrstaatDesktop/test")
+	r.Header.Set("Accept", "application/json")
+}
+
+// website sends a request from the website, signed in with cookie unless it is nil.
+func website(cookie *http.Cookie) func(*http.Request) {
+	return func(r *http.Request) {
+		r.Header.Set("Origin", "https://app.example")
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+	}
+}
+
+func deviceCall(handler gin.HandlerFunc, method, path, body string, client func(*http.Request)) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/auth/passivelogin", strings.NewReader(`{"token":"`+token+`","sessionId":"`+sessionID+`"}`))
-	c.Request.Header.Set("Content-Type", "application/json")
-	c.Request.Header.Set("User-Agent", "RuehrstaatDesktop/test")
+	c.Request = httptest.NewRequest(method, "https://api.example/v1/auth/"+path, strings.NewReader(body))
+	if body != "" {
+		c.Request.Header.Set("Content-Type", "application/json")
+	}
+	client(c.Request)
+	handler(c)
+	return w
+}
 
-	completePassiveLogin(c)
+// startDeviceLogin starts a quick or passive login and returns the body to approve it with and
+// the body to poll with.
+func startDeviceLogin(t *testing.T, handler gin.HandlerFunc, path string, client func(*http.Request)) (string, string) {
+	t.Helper()
+	w := deviceCall(handler, http.MethodGet, path, "", client)
+	var start struct {
+		Token     string `json:"token"`
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &start); err != nil || w.Code != http.StatusOK || start.Token == "" || start.SessionID == "" {
+		t.Fatalf("start = %d %s, want a token and a session id", w.Code, w.Body.String())
+	}
+	approve, _ := json.Marshal(map[string]string{"token": start.Token})
+	poll, _ := json.Marshal(map[string]string{"token": start.Token, "sessionId": start.SessionID})
+	return string(approve), string(poll)
+}
 
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
-	}
-	if cookies := w.Result().Cookies(); len(cookies) != 0 {
-		t.Fatalf("desktop completion set cookies %v, want none", cookies)
-	}
-	var body desktopTokenResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-		t.Fatalf("failed to decode body: %v", err)
-	}
-	if body.Token == "" || body.RefreshToken == "" || body.ExpiresAt == 0 {
-		t.Fatalf("response = %+v, want access token, refresh token and expiry", body)
+func TestPassiveLoginLinksDesktopApp(t *testing.T) {
+	user, _ := setupDeviceLogins(t)
+
+	// Only the app itself may ask for a desktop session.
+	expectAPIError(t, deviceCall(requestPassiveLoginToken, http.MethodGet, "passivelogin?client=desktop&device=PC", "", website(nil)), http.StatusForbidden, "A4006")
+
+	approve, poll := startDeviceLogin(t, requestPassiveLoginToken, "passivelogin?client=desktop&device="+url.QueryEscape("  Gaming PC\n"), desktopApp)
+
+	// The app waits for the approval on A5015 (ruehrstaatDesktop internal/api/client.go).
+	expectAPIError(t, deviceCall(completePassiveLogin, http.MethodPost, "passivelogin", poll, desktopApp), http.StatusBadRequest, "A5015")
+
+	stale, _ := websiteSession(t, user, time.Hour)
+	expectAPIError(t, deviceCall(verifyPassiveLoginToken, http.MethodPut, "passivelogin", approve, website(stale)), http.StatusPreconditionRequired, "A2014")
+	fresh, approver := websiteSession(t, user, 10*time.Minute)
+	if w := deviceCall(verifyPassiveLoginToken, http.MethodPut, "passivelogin", approve, website(fresh)); w.Code != http.StatusOK {
+		t.Fatalf("approval = %d %s, want 200", w.Code, w.Body.String())
 	}
 
-	// The new credential works for the desktop endpoints.
-	w = httptest.NewRecorder()
-	c, _ = gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "https://api.example/v1/auth/desktop/me", nil)
-	c.Request.Header.Set("User-Agent", "RuehrstaatDesktop/test")
-	c.Request.Header.Set("Authorization", "Bearer "+body.Token)
-	getDesktopUser(c)
+	// A browser cannot collect the app's session, and trying does not use up the approval.
+	expectAPIError(t, deviceCall(completePassiveLogin, http.MethodPost, "passivelogin", poll, website(nil)), http.StatusBadRequest, "A5014")
+
+	w := deviceCall(completePassiveLogin, http.MethodPost, "passivelogin", poll, desktopApp)
+	if w.Code != http.StatusOK || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("completion = %d %s, cookies %v; want 200 without cookies", w.Code, w.Body.String(), w.Result().Cookies())
+	}
+	var tokens desktopTokenResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &tokens); err != nil || tokens.Token == "" || tokens.RefreshToken == "" || tokens.ExpiresAt == 0 {
+		t.Fatalf("completion body = %s, want token, expiresAt and refreshToken", w.Body.String())
+	}
+	expectAPIError(t, deviceCall(completePassiveLogin, http.MethodPost, "passivelogin", poll, desktopApp), http.StatusBadRequest, "A5014")
+
+	session := sessionRow(t, "session_type = ?", entities.SessionTypeDesktop)
+	if session.DeviceName == nil || *session.DeviceName != "Gaming PC" || !session.AuthTime.Equal(approver.AuthTime) {
+		t.Fatalf("desktop session = name %v, auth time %v; want Gaming PC and the approver's %v", session.DeviceName, session.AuthTime, approver.AuthTime)
+	}
+	if lifetime := session.ExpiresAt.Sub(*session.LastUsedAt); lifetime != auth.DesktopSessionTTL {
+		t.Fatalf("desktop session lasts %v, want %v", lifetime, auth.DesktopSessionTTL)
+	}
+
+	w = deviceCall(getDesktopUser, http.MethodGet, "desktop/me", "", func(r *http.Request) {
+		desktopApp(r)
+		r.Header.Set("Authorization", "Bearer "+tokens.Token)
+	})
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"deviceName":"Gaming PC"`) {
 		t.Fatalf("desktop/me = %d %s, want 200 with the device name", w.Code, w.Body.String())
-	}
-}
-
-func TestCompletePassiveLoginRefusesDesktopSessionForBrowsers(t *testing.T) {
-	user := setupSessions(t)
-	token, sessionID := approvedDesktopPassiveLogin(t, user.ID.String())
-
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/auth/passivelogin", strings.NewReader(`{"token":"`+token+`","sessionId":"`+sessionID+`"}`))
-	c.Request.Header.Set("Content-Type", "application/json")
-	c.Request.Header.Set("Origin", "https://app.example")
-	c.Request.Header.Set("Sec-Fetch-Site", "same-site")
-
-	completePassiveLogin(c)
-
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403 (body %s)", w.Code, w.Body.String())
-	}
-	// The pending login is untouched, so the real app can still finish it.
-	if !cache.HasState("passive_login_verified", token) {
-		t.Fatal("a refused browser completion consumed the approval")
 	}
 }
 

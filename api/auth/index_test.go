@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"ruehrstaat-backend/cache"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
+	"ruehrstaat-backend/util"
 
 	miniredis "github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
@@ -412,41 +414,6 @@ func TestDiscordLoginCallbackUsesLocaleAwareFallbackOnMissingState(t *testing.T)
 	}
 }
 
-func TestCompletePassiveLoginReturnsNotYetVerifiedError(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	t.Setenv("FRONTEND_URL", "https://app.example")
-	t.Setenv("BACKEND_URL", "https://api.example")
-
-	setupAuthHandlerTestRedis(t)
-
-	cache.BeginSpecificState("passive_login", "token-123", "pending", time.Minute)
-	cache.BeginSpecificState("passive_login_session", "token-123", "session-123", time.Minute)
-
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/auth/passivelogin", strings.NewReader(`{"token":"token-123","sessionId":"session-123"}`))
-	c.Request.Header.Set("Content-Type", "application/json")
-	c.Request.Header.Set("Origin", "https://app.example")
-
-	completePassiveLogin(c)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want %d, body = %s", w.Code, http.StatusBadRequest, w.Body.String())
-	}
-
-	var body struct {
-		Code  string `json:"code"`
-		Name  string `json:"name"`
-		Error string `json:"error"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-		t.Fatalf("failed to decode body: %v", err)
-	}
-	if body.Code != "A5015" || body.Name != "A5015" {
-		t.Fatalf("response = %+v, want A5015 not-yet-verified error", body)
-	}
-}
-
 func setupAuthHandlerTestRedis(t *testing.T) *miniredis.Miniredis {
 	t.Helper()
 
@@ -801,5 +768,75 @@ func TestDiscordLogin(t *testing.T) {
 		if got := discordLoginCallbackWith(state, cookie).Header().Get("Location"); got != back+"?success=true" {
 			t.Fatalf("callback from the right browser afterwards went to %q, want %q", got, back+"?success=true")
 		}
+	})
+}
+
+func TestQuickLogin(t *testing.T) {
+	user, server := setupDeviceLogins(t)
+	device := website(nil)
+
+	approve, poll := startDeviceLogin(t, requestQuickLoginToken, "quicklogin", device)
+	var code struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal([]byte(approve), &code)
+	if !regexp.MustCompile(`^[A-Z2-9]{4}-[A-Z2-9]{4}$`).MatchString(code.Token) {
+		t.Fatalf("user code = %q, want XXXX-XXXX", code.Token)
+	}
+
+	// Approving needs a sign-in within the last 15 minutes, and a code approves once.
+	stale, _ := websiteSession(t, user, time.Hour)
+	expectAPIError(t, deviceCall(verifyQuickLoginToken, http.MethodPut, "quicklogin", approve, website(stale)), http.StatusPreconditionRequired, "A2014")
+	expectAPIError(t, deviceCall(completeQuickLogin, http.MethodPost, "quicklogin", poll, device), http.StatusBadRequest, "A5004")
+	fresh, approver := websiteSession(t, user, 10*time.Minute)
+	if w := deviceCall(verifyQuickLoginToken, http.MethodPut, "quicklogin", approve, website(fresh)); w.Code != http.StatusOK {
+		t.Fatalf("approval = %d %s, want 200", w.Code, w.Body.String())
+	}
+	expectAPIError(t, deviceCall(verifyQuickLoginToken, http.MethodPut, "quicklogin", approve, website(fresh)), http.StatusUnauthorized, "A1001")
+
+	// The new device's session counts as signed in when the approver signed in.
+	w := deviceCall(completeQuickLogin, http.MethodPost, "quicklogin", poll, device)
+	expectSignedIn(t, w)
+	session := sessionRow(t, "token_hash = ?", util.HashToken(responseCookie(w, "refresh_token").Value))
+	if session.SessionType != entities.SessionTypeBrowser || !session.AuthTime.Equal(approver.AuthTime) {
+		t.Fatalf("quick login session = %s signed in %v, want browser signed in %v", session.SessionType, session.AuthTime, approver.AuthTime)
+	}
+	expectAPIError(t, deviceCall(completeQuickLogin, http.MethodPost, "quicklogin", poll, device), http.StatusBadRequest, "A5004")
+
+	// Codes expire five minutes after the start, approved or not.
+	approve, poll = startDeviceLogin(t, requestQuickLoginToken, "quicklogin", device)
+	approved, approvedPoll := startDeviceLogin(t, requestQuickLoginToken, "quicklogin", device)
+	if w := deviceCall(verifyQuickLoginToken, http.MethodPut, "quicklogin", approved, website(fresh)); w.Code != http.StatusOK {
+		t.Fatalf("approval = %d %s, want 200", w.Code, w.Body.String())
+	}
+	server.FastForward(5*time.Minute + time.Second)
+	expectAPIError(t, deviceCall(verifyQuickLoginToken, http.MethodPut, "quicklogin", approve, website(fresh)), http.StatusUnauthorized, "A1001")
+	expectAPIError(t, deviceCall(completeQuickLogin, http.MethodPost, "quicklogin", poll, device), http.StatusBadRequest, "A5004")
+	expectAPIError(t, deviceCall(completeQuickLogin, http.MethodPost, "quicklogin", approvedPoll, device), http.StatusBadRequest, "A5004")
+}
+
+func TestDeviceLoginRateLimits(t *testing.T) {
+	t.Run("an account approves five codes per 15 minutes", func(t *testing.T) {
+		user, _ := setupDeviceLogins(t)
+		fresh, _ := websiteSession(t, user, time.Minute)
+		for range 5 {
+			expectAPIError(t, deviceCall(verifyQuickLoginToken, http.MethodPut, "quicklogin", `{"token":"AAAA-AAAA"}`, website(fresh)), http.StatusUnauthorized, "A1001")
+		}
+		approve, _ := startDeviceLogin(t, requestQuickLoginToken, "quicklogin", website(nil))
+		w := deviceCall(verifyQuickLoginToken, http.MethodPut, "quicklogin", approve, website(fresh))
+		expectAPIError(t, w, http.StatusTooManyRequests, "A9008")
+		if got := w.Header().Get("Retry-After"); got != "900" {
+			t.Fatalf("Retry-After = %q, want 900", got)
+		}
+	})
+
+	t.Run("a code is polled at most twice every two seconds", func(t *testing.T) {
+		setupDeviceLogins(t)
+		_, poll := startDeviceLogin(t, requestPassiveLoginToken, "passivelogin?client=desktop&device=PC", desktopApp)
+		for range 300 {
+			expectAPIError(t, deviceCall(completePassiveLogin, http.MethodPost, "passivelogin", poll, desktopApp), http.StatusBadRequest, "A5015")
+		}
+		// The desktop app keeps polling on 429.
+		expectAPIError(t, deviceCall(completePassiveLogin, http.MethodPost, "passivelogin", poll, desktopApp), http.StatusTooManyRequests, "A9011")
 	})
 }

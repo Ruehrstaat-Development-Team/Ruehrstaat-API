@@ -200,11 +200,17 @@ func (sessionStore) CreateSession(ctx context.Context, rec noxauth.SessionRecord
 		return "", fmt.Errorf("create session: %w", err)
 	}
 	issuedAt := rec.IssuedAt
+	expiresAt := rec.ExpiresAt
+	if rec.SessionType == entities.SessionTypeDesktop {
+		// The device login issues desktop sessions with the manager's default TTL; a desktop
+		// session always lasts DesktopSessionTTL, as every refresh extends it to.
+		expiresAt = issuedAt.Add(DesktopSessionTTL)
+	}
 	session := &entities.RefreshToken{
 		ID:          uuid.New(),
 		UserID:      userID,
 		TokenHash:   util.HashToken(rawRefreshToken),
-		ExpiresAt:   rec.ExpiresAt,
+		ExpiresAt:   expiresAt,
 		LastUsedAt:  &issuedAt,
 		AuthTime:    rec.AuthTime,
 		ClientIP:    rec.ClientIP,
@@ -212,7 +218,13 @@ func (sessionStore) CreateSession(ctx context.Context, rec noxauth.SessionRecord
 		SessionType: rec.SessionType,
 		AMR:         rec.AMR,
 	}
-	if name, ok := rec.Extra.(string); ok && name != "" {
+	// A device name comes as Extra from CreateDesktopSessionForUser, and in the device login's
+	// metadata from a passive login.
+	name, _ := rec.Extra.(string)
+	if meta, ok := rec.Extra.(map[string]any); ok {
+		name, _ = meta[deviceNameMeta].(string)
+	}
+	if name != "" {
 		session.DeviceName = &name
 	}
 	if err := db.DB.WithContext(ctx).Create(session).Error; err != nil {

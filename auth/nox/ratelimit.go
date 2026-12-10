@@ -13,8 +13,8 @@ import (
 
 var _ noxauth.RateLimiter = (*RedisRateLimiter)(nil)
 
-// Counters and blocks get their own prefixes: the legacy limiter in auth/authentication.go
-// owns "rate:<scope>:", and a ":blocked" suffix would let a caller-chosen key (an email)
+// Counters and blocks get their own prefixes: the connector write limiter in auth/desktop.go
+// owns "rate:connector:", and a ":blocked" suffix would let a caller-chosen key (an email)
 // name another key's block.
 const (
 	rateCounterPrefix = "nox:rate:"

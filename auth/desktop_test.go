@@ -194,26 +194,6 @@ func TestDesktopSessionLogoutAndRevoke(t *testing.T) {
 	}
 }
 
-func TestPassiveLoginRemembersDesktopClient(t *testing.T) {
-	setupDesktopTest(t)
-
-	token, _, err := RequestPassiveLoginTokenForClient(desktopContext(http.MethodGet, "/", "").Request.Context(), "192.0.2.1", PassiveLoginClient{Type: PassiveLoginClientDesktop, DeviceName: "PC"})
-	if err != nil {
-		t.Fatalf("RequestPassiveLoginTokenForClient() error = %v", err)
-	}
-	if got := PassiveLoginClientFor(token); got.Type != PassiveLoginClientDesktop || got.DeviceName != "PC" {
-		t.Fatalf("PassiveLoginClientFor() = %+v, want desktop PC", got)
-	}
-
-	legacy, _, err := RequestPassiveLoginToken(desktopContext(http.MethodGet, "/", "").Request.Context(), "192.0.2.1")
-	if err != nil {
-		t.Fatalf("RequestPassiveLoginToken() error = %v", err)
-	}
-	if got := PassiveLoginClientFor(legacy); got.Type != "" {
-		t.Fatalf("PassiveLoginClientFor(legacy) = %+v, want empty", got)
-	}
-}
-
 func TestNormalizeDesktopDeviceName(t *testing.T) {
 	long := ""
 	for i := 0; i < 100; i++ {

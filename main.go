@@ -144,6 +144,10 @@ func setup() (*octanox.Instance, error) {
 		return nil, err
 	}
 
+	if err := runStartupPhase("device logins", func() error { return auth.InitializeDeviceLogins(nox.NewStateStore(cache.Redis), nox.Audit) }); err != nil {
+		return nil, err
+	}
+
 	// Live logistics updates reach every API instance through Redis.
 	logistics.StartBridge(context.Background())
 	// Pages showing a jumping carrier learn of its departure even when nobody uploads it.

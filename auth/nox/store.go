@@ -19,13 +19,25 @@ const (
 )
 
 // NewStateStore keeps OAuth and ceremony state in Redis; Pop is a GETDEL, so a state is usable once.
-func NewStateStore(rdb *redis.Client) *noxauth.FuncStateStore {
-	return noxauth.NewFuncStateStore(
+// Get reads without consuming, so a device login's poll can look at its pending state on any
+// API instance.
+func NewStateStore(rdb *redis.Client) *noxauth.ReadableFuncStateStore {
+	return noxauth.NewReadableFuncStateStore(
 		func(ctx context.Context, key, value string, ttl time.Duration) error {
 			if err := rdb.Set(ctx, statePrefix+key, value, ttl).Err(); err != nil {
 				return fmt.Errorf("store auth state: %w", err)
 			}
 			return nil
+		},
+		func(ctx context.Context, key string) (string, error) {
+			value, err := rdb.Get(ctx, statePrefix+key).Result()
+			if goerrors.Is(err, redis.Nil) {
+				return "", nil
+			}
+			if err != nil {
+				return "", fmt.Errorf("read auth state: %w", err)
+			}
+			return value, nil
 		},
 		func(ctx context.Context, key string) (string, error) {
 			value, err := rdb.GetDel(ctx, statePrefix+key).Result()

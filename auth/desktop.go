@@ -51,7 +51,8 @@ func IsNonBrowserRequest(r *http.Request) bool {
 	return r != nil && !requestCarriesBrowserOriginContext(r) && !requestLooksLikeBrowser(r)
 }
 
-// CreateDesktopSessionForUser creates the session a linked desktop app signs in with.
+// CreateDesktopSessionForUser creates a desktop session directly. Apps link through the passive
+// login (devicelogin.go); tests use this to sign one in.
 func CreateDesktopSessionForUser(c *gin.Context, user *entities.User, deviceName string) (*TokenPair, *errors.RstError) {
 	pair, err := issueSession(c, user, entities.SessionTypeDesktop, NormalizeDesktopDeviceName(deviceName), DesktopSessionTTL)
 	if err != nil {
