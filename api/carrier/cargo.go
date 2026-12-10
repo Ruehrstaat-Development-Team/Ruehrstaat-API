@@ -260,6 +260,14 @@ func getCarrierCargo(c *gin.Context) {
 	if !ok {
 		return
 	}
+	// An API token reads only the carriers it was granted, as on GET /carrier/:id.
+	if value, viaToken := c.Get("token"); viaToken && !user.IsAdmin {
+		token := value.(*entities.ApiToken)
+		if !token.HasFullReadAccess && (cr.OwnerID == nil || *cr.OwnerID != user.ID) && !token.HasReadAccessToCarrier(cr.ID) {
+			errors.ReturnWithError(c, carrier.ErrForbidden)
+			return
+		}
+	}
 	view, err := cargoView(db.DB, cr, user)
 	if err != nil {
 		c.Error(err)

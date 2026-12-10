@@ -292,3 +292,35 @@ func TestAPITokenAuthentication(t *testing.T) {
 		}
 	}
 }
+
+// An API token reads the cargo ledger only of carriers it may read, as on GET /carrier/:id.
+func TestCargoLedgerFollowsAPITokenReadAccess(t *testing.T) {
+	ct := newConnectorTest(t)
+	ct.exec("ALTER TABLE users ADD COLUMN is_squadron_member BOOLEAN NOT NULL DEFAULT false")
+	ct.exec("UPDATE users SET is_squadron_member = true WHERE id = '" + ct.user.ID.String() + "'")
+	ct.exec(`CREATE TABLE api_tokens (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, is_revoked BOOLEAN NOT NULL DEFAULT false,
+		expires_at DATETIME NOT NULL, prefix TEXT NOT NULL DEFAULT '', token TEXT NOT NULL DEFAULT '', token_sha512 TEXT,
+		has_full_read_access BOOLEAN NOT NULL DEFAULT false, has_full_write_access BOOLEAN NOT NULL DEFAULT false,
+		has_read_access_to TEXT NOT NULL DEFAULT '{}', has_write_access_to TEXT NOT NULL DEFAULT '{}')`)
+	cargo := func(readAccessTo string) int {
+		raw := uuid.NewString()[:8] + strings.Repeat("e", 56)
+		if err := db.DB.Exec("INSERT INTO api_tokens (id, user_id, expires_at, prefix, token_sha512, has_read_access_to) VALUES (?, ?, ?, ?, ?, ?)",
+			uuid.New(), ct.user.ID, time.Now().Add(time.Hour), raw[:8], util.HashToken(raw), readAccessTo).Error; err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "https://api.example/v1/carrier/"+ct.id.String()+"/cargo", nil)
+		req.Header.Set("X-RST-User-Id", ct.user.ID.String())
+		req.Header.Set("X-RST-Token", raw)
+		ct.router.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	// The carrier belongs to someone else and the token was not granted it.
+	if code := cargo("{}"); code != http.StatusForbidden {
+		t.Fatalf("cargo of a carrier the token may not read = %d, want 403", code)
+	}
+	if code := cargo("{" + ct.id.String() + "}"); code == http.StatusForbidden || code == http.StatusUnauthorized {
+		t.Fatalf("cargo of a carrier the token may read = %d", code)
+	}
+}
