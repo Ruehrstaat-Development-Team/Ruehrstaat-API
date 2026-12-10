@@ -209,6 +209,10 @@ type RefreshToken struct {
 	Region      *string   `gorm:"type:varchar(128)"`
 	City        *string   `gorm:"type:varchar(128)"`
 	SessionType string    `gorm:"type:varchar(32);not null;default:'browser'"`
+	// How the session was authenticated (octanox AMR, e.g. "pwd", "otp"); NULL for older sessions.
+	AMR pq.StringArray `gorm:"type:text[]"`
+	// Hash of the refresh token this one replaced; octanox accepts it within the grace period.
+	PreviousTokenHash *string `gorm:"type:text;index"`
 }
 
 const (
@@ -224,6 +228,13 @@ type Fido2Login struct {
 	DisplayName string    `gorm:"type:varchar(255);not null;primaryKey" json:"display_name"`
 	Name        string    `gorm:"type:varchar(255);not null" json:"name"`
 	Data        string    `gorm:"type:text;not null" json:"data"`
+	// Hex SHA-256 of the credential ID (octanox webauthn.HashCredentialID). NULL until the
+	// startup backfill has read the stored credential.
+	CredentialIDHash *string `gorm:"type:varchar(64);uniqueIndex" json:"credential_id_hash"`
+	SignCount        uint32  `gorm:"not null;default:0" json:"sign_count"`
+	// COSE algorithm of the public key; 0 when unknown.
+	Algorithm int  `gorm:"type:integer;not null;default:0" json:"algorithm"`
+	Disabled  bool `gorm:"not null;default:false" json:"disabled"`
 }
 
 func (u *Fido2Login) WebAuthnID() []byte {

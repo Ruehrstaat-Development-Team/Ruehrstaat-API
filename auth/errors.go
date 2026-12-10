@@ -64,6 +64,8 @@ var (
 	ErrOTPAlreadySet            = errors.New(3004, *ErrPackageAuth, 409, "", "OTP already set")
 	ErrOTPAlreadyVerified       = errors.New(3005, *ErrPackageAuth, 409, "", "OTP already verified")
 	ErrDuplicateFidoDisplayName = errors.New(3006, *ErrPackageAuth, 409, "", "FIDO display name already exists")
+	// The authenticator's signature counter went backwards; the passkey is disabled.
+	ErrPasskeyCloned = errors.New(3007, *ErrPackageAuth, 403, "", "Passkey appears to be cloned")
 
 	ErrForbidden                        = errors.New(4000, *ErrPackageAuth, 403, "", "Forbidden")
 	ErrUnauthorized                     = errors.New(4001, *ErrPackageAuth, 401, "", "Unauthorized")

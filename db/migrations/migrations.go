@@ -46,6 +46,7 @@ var migrations = []Migration{
 	migrationUserAltCmdrNames,
 	migrationUserDropNickname,
 	migrationCommanderCargoPerCommander,
+	migrationOctanoxAuthColumns,
 }
 
 type runtimeSchemaRequirement struct {
@@ -70,6 +71,8 @@ var runtimeSchemaRequirements = []runtimeSchemaRequirement{
 			"region",
 			"city",
 			"session_type",
+			"amr",
+			"previous_token_hash",
 		},
 	},
 	{
@@ -81,6 +84,15 @@ var runtimeSchemaRequirements = []runtimeSchemaRequirement{
 			"jti_hash",
 			"expires_at",
 			"created_at",
+		},
+	},
+	{
+		table: "fido2_logins",
+		columns: []string{
+			"credential_id_hash",
+			"sign_count",
+			"algorithm",
+			"disabled",
 		},
 	},
 }

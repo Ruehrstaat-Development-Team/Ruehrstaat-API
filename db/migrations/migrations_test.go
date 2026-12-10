@@ -54,22 +54,25 @@ func TestMissingRuntimeSchemaObjects(t *testing.T) {
 	hasTables := map[string]bool{
 		"refresh_tokens":    true,
 		"access_token_jtis": false,
+		"fido2_logins":      false,
 	}
 	hasColumns := map[string]map[string]bool{
 		"refresh_tokens": {
-			"created_at":   true,
-			"updated_at":   true,
-			"token_hash":   true,
-			"last_used_at": true,
-			"expires_at":   true,
-			"auth_time":    false,
-			"client_ip":    true,
-			"user_agent":   true,
-			"device_name":  true,
-			"country":      true,
-			"region":       true,
-			"city":         true,
-			"session_type": true,
+			"created_at":          true,
+			"updated_at":          true,
+			"token_hash":          true,
+			"last_used_at":        true,
+			"expires_at":          true,
+			"auth_time":           false,
+			"client_ip":           true,
+			"user_agent":          true,
+			"device_name":         true,
+			"country":             true,
+			"region":              true,
+			"city":                true,
+			"session_type":        true,
+			"amr":                 true,
+			"previous_token_hash": true,
 		},
 	}
 
@@ -79,7 +82,7 @@ func TestMissingRuntimeSchemaObjects(t *testing.T) {
 		return hasColumns[table][column]
 	})
 
-	want := []string{"refresh_tokens.auth_time", "access_token_jtis"}
+	want := []string{"refresh_tokens.auth_time", "access_token_jtis", "fido2_logins"}
 	if len(got) != len(want) {
 		t.Fatalf("missingRuntimeSchemaObjects() len = %d, want %d (%v)", len(got), len(want), got)
 	}

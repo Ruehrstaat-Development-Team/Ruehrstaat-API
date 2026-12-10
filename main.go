@@ -12,6 +12,7 @@ import (
 	"ruehrstaat-backend/api"
 	"ruehrstaat-backend/auth"
 	"ruehrstaat-backend/auth/discord"
+	"ruehrstaat-backend/auth/nox"
 	"ruehrstaat-backend/cache"
 	"ruehrstaat-backend/constants"
 	"ruehrstaat-backend/db"
@@ -120,6 +121,14 @@ func setup() (*octanox.Instance, error) {
 
 	if err := runStartupPhase("database", db.Initialize); err != nil {
 		return nil, err
+	}
+
+	log.Println("Startup phase: passkey credential hashes")
+	if err := nox.BackfillPasskeyHashes(context.Background(), db.DB); err != nil {
+		// Nothing reads the hashes yet; the next start tries again.
+		log.Printf("Warning: Failed to backfill passkey credential hashes: %v", err)
+	} else {
+		log.Println("Startup phase complete: passkey credential hashes")
 	}
 
 	if err := runStartupPhase("redis", cache.Initialize); err != nil {
