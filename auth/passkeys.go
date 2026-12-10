@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	noxauth "github.com/sevenitynet/octanox/auth"
 	noxwebauthn "github.com/sevenitynet/octanox/auth/webauthn"
+	"gorm.io/gorm"
 )
 
 const passkeyMethod = "webauthn"
@@ -258,9 +259,12 @@ func (passkeyStore) LoadCredentialsForAssertion(ctx context.Context, subject, le
 // only one succeeds, and never on a passkey disabled meanwhile. It also fills credential_id_hash
 // on rows the startup backfill missed.
 func (passkeyStore) UpdateCredentialAfterAssertion(ctx context.Context, rec noxwebauthn.CredentialRecord) error {
-	query := db.DB.WithContext(ctx).Model(&entities.Fido2Login{}).Where("user_id = ? AND display_name = ? AND disabled = ?", rec.Subject, rec.DisplayName, false)
+	query := sameCredential(ctx, rec).Where("disabled = ?", false)
 	if rec.SignCount > 0 {
 		query = query.Where("sign_count < ?", rec.SignCount)
+	} else {
+		// A counter-less sign-in must not reset a counter another sign-in has just advanced.
+		query = query.Where("sign_count = 0")
 	}
 	res := query.Updates(map[string]any{"data": rec.EncryptedData, "sign_count": rec.SignCount, "credential_id_hash": rec.CredentialIDHash})
 	if res.Error != nil {
@@ -273,8 +277,17 @@ func (passkeyStore) UpdateCredentialAfterAssertion(ctx context.Context, rec noxw
 }
 
 func (passkeyStore) DisableCredential(ctx context.Context, rec noxwebauthn.CredentialRecord) error {
-	if err := db.DB.WithContext(ctx).Model(&entities.Fido2Login{}).Where("user_id = ? AND display_name = ?", rec.Subject, rec.DisplayName).Update("disabled", true).Error; err != nil {
+	if err := sameCredential(ctx, rec).Update("disabled", true).Error; err != nil {
 		return fmt.Errorf("disable passkey: %w", err)
 	}
 	return nil
+}
+
+// sameCredential selects the row rec was loaded from: by name, and by credential hash so a passkey
+// registered under the same name after the load is never touched. Rows from before the hash
+// backfill have none yet.
+func sameCredential(ctx context.Context, rec noxwebauthn.CredentialRecord) *gorm.DB {
+	return db.DB.WithContext(ctx).Model(&entities.Fido2Login{}).
+		Where("user_id = ? AND display_name = ?", rec.Subject, rec.DisplayName).
+		Where("credential_id_hash = ? OR credential_id_hash IS NULL", rec.CredentialIDHash)
 }
