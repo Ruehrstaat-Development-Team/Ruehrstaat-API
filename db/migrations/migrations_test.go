@@ -82,7 +82,7 @@ func TestMissingRuntimeSchemaObjects(t *testing.T) {
 		return hasColumns[table][column]
 	})
 
-	want := []string{"refresh_tokens.auth_time", "access_token_jtis", "fido2_logins"}
+	want := []string{"refresh_tokens.auth_time", "access_token_jtis", "fido2_logins", "consumed_refresh_tokens"}
 	if len(got) != len(want) {
 		t.Fatalf("missingRuntimeSchemaObjects() len = %d, want %d (%v)", len(got), len(want), got)
 	}

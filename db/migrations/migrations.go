@@ -47,6 +47,7 @@ var migrations = []Migration{
 	migrationUserDropNickname,
 	migrationCommanderCargoPerCommander,
 	migrationOctanoxAuthColumns,
+	migrationConsumedRefreshTokens,
 }
 
 type runtimeSchemaRequirement struct {
@@ -94,6 +95,10 @@ var runtimeSchemaRequirements = []runtimeSchemaRequirement{
 			"algorithm",
 			"disabled",
 		},
+	},
+	{
+		table:   "consumed_refresh_tokens",
+		columns: []string{"token_hash", "session_id", "consumed_at", "expires_at"},
 	},
 }
 

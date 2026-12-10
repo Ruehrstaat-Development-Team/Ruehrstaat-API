@@ -268,7 +268,8 @@ func RequireSessionBoundAuth(ctx *gin.Context) (*entities.User, *errors.RstError
 }
 
 // RequireCurrentBrowserSession authenticates with the refresh cookie alone, for browser
-// navigations that carry no access token (the Discord link callback).
+// navigations that carry no access token (the Discord link callback) and for
+// RequireFreshBrowserSession.
 func RequireCurrentBrowserSession(ctx *gin.Context) (*entities.User, *entities.RefreshToken, *errors.RstError) {
 	refreshToken, cookieErr := ctx.Cookie(refreshCookieName)
 	if cookieErr != nil {
@@ -290,18 +291,37 @@ func RequireCurrentBrowserSession(ctx *gin.Context) (*entities.User, *entities.R
 	return user, session, nil
 }
 
-// RequireFreshBrowserSession is RequireSessionBoundAuth for actions that need a sign-in within
-// the last FreshBrowserSessionMaxAge.
+// RequireFreshBrowserSession authenticates a website request for actions that need a sign-in
+// within the last FreshBrowserSessionMaxAge. A valid access token must belong to the refresh
+// cookie's session; without one the cookie alone authenticates, so a stale sign-in gets
+// ErrRecentAuthenticationRequired (the website's re-auth prompt) even after the access token
+// expired: the website does not refresh-and-retry auth/* requests.
 func RequireFreshBrowserSession(ctx *gin.Context) (*entities.User, *entities.RefreshToken, *errors.RstError) {
-	p, err := requireBoundBrowserSession(ctx)
+	p, err := requestPrincipal(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !hasRecentBrowserSessionAuthTime(p.AuthTime, time.Now()) {
+	var user *entities.User
+	var session *entities.RefreshToken
+	if p != nil {
+		if p, err = requireBoundBrowserSession(ctx); err != nil {
+			return nil, nil, err
+		}
+		user, session = principalSession(p).user, principalSession(p).session
+	} else {
+		// Only the cookie vouches for the request, and OriginGuard skips GETs, so a browser
+		// must come from the website.
+		if err := ValidateSessionEstablishingRequest(ctx.Request); err != nil {
+			return nil, nil, err
+		}
+		if user, session, err = RequireCurrentBrowserSession(ctx); err != nil {
+			return nil, nil, err
+		}
+	}
+	if !hasRecentBrowserSessionAuthTime(session.AuthTime, time.Now()) {
 		return nil, nil, ErrRecentAuthenticationRequired
 	}
-	session := principalSession(p)
-	return session.user, session.session, nil
+	return user, session, nil
 }
 
 // Extract returns the user of the request's access token, of any session type; nil without one.

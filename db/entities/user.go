@@ -211,8 +211,18 @@ type RefreshToken struct {
 	SessionType string    `gorm:"type:varchar(32);not null;default:'browser'"`
 	// How the session was authenticated (octanox AMR, e.g. "pwd", "otp"); NULL for older sessions.
 	AMR pq.StringArray `gorm:"type:text[]"`
-	// Hash of the refresh token this one replaced; octanox accepts it within the grace period.
+	// Hash of the refresh token this one replaced; presented within the grace period it is
+	// refused as a refresh race, not a replay. Older ones are in consumed_refresh_tokens.
 	PreviousTokenHash *string `gorm:"type:text;index"`
+}
+
+// ConsumedRefreshToken is a refresh token a rotation replaced. Presenting it again is a replay
+// until ExpiresAt, the session's expiry after that rotation (the token cannot outlive it).
+type ConsumedRefreshToken struct {
+	TokenHash  string    `gorm:"type:text;primaryKey"`
+	SessionID  uuid.UUID `gorm:"type:uuid;not null;index"`
+	ConsumedAt time.Time `gorm:"not null"`
+	ExpiresAt  time.Time `gorm:"not null;index"`
 }
 
 const (

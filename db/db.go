@@ -64,6 +64,7 @@ func Initialize() error {
 			&entities.InfraToken{},
 			&entities.User{},
 			&entities.RefreshToken{},
+			&entities.ConsumedRefreshToken{},
 			&entities.Fido2Login{},
 			&entities.ApiToken{},
 			&entities.AccessTokenJTI{},

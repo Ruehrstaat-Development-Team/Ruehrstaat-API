@@ -135,21 +135,45 @@ func TestLegacyAccessTokensTakeSessionTypeFromDatabase(t *testing.T) {
 
 func TestRequireFreshBrowserSession(t *testing.T) {
 	user := setupSessions(t)
-	pair, err := CreateTokenPairForUser(browserContext(http.MethodPost, "https://api.example/v1/auth/login", "", ""), user)
-	if err != nil {
-		t.Fatalf("CreateTokenPairForUser() error = %v", err)
+	login := func() *TokenPair {
+		pair, err := CreateTokenPairForUser(browserContext(http.MethodPost, "https://api.example/v1/auth/login", "", ""), user)
+		if err != nil {
+			t.Fatalf("CreateTokenPairForUser() error = %v", err)
+		}
+		return pair
 	}
+	pair, other := login(), login()
 	request := func(p *TokenPair) *gin.Context {
 		return browserContext(http.MethodPost, "https://api.example/v1/users/link/fido2/begin", p.IdenityToken, p.RefreshToken)
+	}
+	// The website does not refresh an expired access token for auth/* requests: the cookie alone counts.
+	cookieOnly := func(bearer string) *gin.Context {
+		return browserContext(http.MethodPut, "https://api.example/v1/auth/passivelogin", bearer, pair.RefreshToken)
 	}
 
 	if _, session, err := RequireFreshBrowserSession(request(pair)); err != nil || session.ID != pair.SessionID {
 		t.Fatalf("RequireFreshBrowserSession() right after login = %v; want the session", err)
 	}
+	for _, bearer := range []string{"", "expired-or-forged"} {
+		if _, session, err := RequireFreshBrowserSession(cookieOnly(bearer)); err != nil || session.ID != pair.SessionID {
+			t.Fatalf("RequireFreshBrowserSession() with bearer %q and the cookie = %v; want the session", bearer, err)
+		}
+	}
+	if _, _, err := RequireFreshBrowserSession(cookieOnly(other.IdenityToken)); err != ErrUnauthorized {
+		t.Fatalf("RequireFreshBrowserSession() with another session's token error = %v, want %v", err, ErrUnauthorized)
+	}
+	crossSite := cookieOnly("")
+	crossSite.Request.Header.Set("Origin", "https://evil.example")
+	if _, _, err := RequireFreshBrowserSession(crossSite); err != ErrForbidden {
+		t.Fatalf("RequireFreshBrowserSession() with the cookie from another site error = %v, want %v", err, ErrForbidden)
+	}
 
 	db.DB.Model(&entities.RefreshToken{}).Where("id = ?", pair.SessionID).Update("auth_time", time.Now().Add(-(FreshBrowserSessionMaxAge + time.Minute)))
 	if _, _, err := RequireFreshBrowserSession(request(pair)); err != ErrRecentAuthenticationRequired {
 		t.Fatalf("RequireFreshBrowserSession() on an old sign-in error = %v, want %v", err, ErrRecentAuthenticationRequired)
+	}
+	if _, _, err := RequireFreshBrowserSession(cookieOnly("")); err != ErrRecentAuthenticationRequired {
+		t.Fatalf("RequireFreshBrowserSession() with only the cookie on an old sign-in error = %v, want %v", err, ErrRecentAuthenticationRequired)
 	}
 	if _, err := RequireSessionBoundAuth(request(pair)); err != nil {
 		t.Fatalf("RequireSessionBoundAuth() on an old sign-in error = %v, want nil", err)

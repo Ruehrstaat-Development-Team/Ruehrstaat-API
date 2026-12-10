@@ -84,6 +84,51 @@ func TestRefreshRotatesAndDetectsReuse(t *testing.T) {
 	}
 }
 
+func TestOlderRefreshTokenIsAReplay(t *testing.T) {
+	tests := []struct {
+		name    string
+		present func(token string) *errors.RstError
+	}{
+		{name: "refresh", present: func(token string) *errors.RstError {
+			_, err := Refresh(browserContext(http.MethodPost, "https://api.example/v1/auth/refresh", "", token), token)
+			return err
+		}},
+		{name: "logout", present: func(token string) *errors.RstError {
+			return Logout(browserContext(http.MethodPost, "https://api.example/v1/auth/logout", "", token), token, false)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			user := setupSessions(t)
+			first, err := CreateTokenPairForUser(browserContext(http.MethodPost, "https://api.example/v1/auth/login", "", ""), user)
+			if err != nil {
+				t.Fatalf("CreateTokenPairForUser() error = %v", err)
+			}
+			other, err := CreateTokenPairForUser(browserContext(http.MethodPost, "https://api.example/v1/auth/login", "", ""), user)
+			if err != nil {
+				t.Fatalf("CreateTokenPairForUser() error = %v", err)
+			}
+			// Someone holding the first token rotates it twice before the client comes back with it.
+			token := first.RefreshToken
+			for range 2 {
+				next, err := Refresh(browserContext(http.MethodPost, "https://api.example/v1/auth/refresh", "", token), token)
+				if err != nil {
+					t.Fatalf("Refresh() error = %v", err)
+				}
+				token = next.RefreshToken
+			}
+
+			// Still within the race grace period, but it is not the token replaced last.
+			if err := tt.present(first.RefreshToken); err != ErrUsedRefreshToken {
+				t.Fatalf("%s with a token two rotations old error = %v, want %v", tt.name, err, ErrUsedRefreshToken)
+			}
+			if !loadSession(t, first.SessionID).IsRevoked || !loadSession(t, other.SessionID).IsRevoked {
+				t.Fatal("a replayed older refresh token did not revoke all of the user's sessions")
+			}
+		})
+	}
+}
+
 func TestRefreshRotatesLegacyRefreshJWTCookie(t *testing.T) {
 	user := setupSessions(t)
 
