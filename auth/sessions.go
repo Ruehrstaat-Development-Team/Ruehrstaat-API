@@ -276,6 +276,10 @@ func (sessionStore) RotateSessionForTypes(ctx context.Context, rawRefreshToken s
 		if session.SessionType == entities.SessionTypeDesktop {
 			session.ExpiresAt = now.Add(nextTTL)
 			updates["expires_at"] = session.ExpiresAt
+			// The session lives longer now, so its earlier tokens must stay detectable as long.
+			if err := tx.Model(&entities.ConsumedRefreshToken{}).Where("session_id = ?", session.ID).Update("expires_at", session.ExpiresAt).Error; err != nil {
+				return err
+			}
 		}
 		if err := tx.Model(&entities.RefreshToken{}).Where("id = ?", session.ID).Updates(updates).Error; err != nil {
 			return err
