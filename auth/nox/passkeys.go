@@ -34,7 +34,7 @@ func BackfillPasskeyHashes(ctx context.Context, db *gorm.DB) error {
 			continue
 		}
 		res := db.WithContext(ctx).Model(&entities.Fido2Login{}).
-			Where("user_id = ? AND display_name = ? AND credential_id_hash IS NULL", login.UserID, login.DisplayName).
+			Where("user_id = ? AND display_name = ? AND data = ? AND credential_id_hash IS NULL", login.UserID, login.DisplayName, login.Data).
 			Updates(map[string]any{
 				"credential_id_hash": noxwebauthn.HashCredentialID(cred.ID),
 				"sign_count":         cred.Authenticator.SignCount,
