@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"ruehrstaat-backend/auth/authtest"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
 
@@ -15,7 +14,7 @@ import (
 )
 
 func setupDesktopTest(t *testing.T) *entities.User {
-	return authtest.Setup(t)
+	return setupSessions(t)
 }
 
 // desktopContext builds a request the way the desktop app sends it: no browser headers.
@@ -154,36 +153,30 @@ func TestDesktopSessionLogoutAndRevoke(t *testing.T) {
 		t.Fatal("logout did not revoke the session")
 	}
 
-	if err := RevokeDesktopSessionForUser(desktopContext(http.MethodGet, "/", "").Request.Context(), uuid.New(), second.SessionID); err != ErrInvalidSession {
+	if err := RevokeDesktopSessionForUser(desktopContext(http.MethodGet, "/", "").Request.Context(), uuid.New(), second.SessionID, ""); err != ErrInvalidSession {
 		t.Fatalf("revoking another user's device error = %v, want %v", err, ErrInvalidSession)
 	}
-	if err := RevokeDesktopSessionForUser(desktopContext(http.MethodGet, "/", "").Request.Context(), user.ID, second.SessionID); err != nil {
+	browser, err := CreateTokenPairForUser(desktopContext(http.MethodPost, "https://api.example/v1/auth/login", ""), user)
+	if err != nil {
+		t.Fatalf("CreateTokenPairForUser() error = %v", err)
+	}
+	if err := RevokeDesktopSessionForUser(desktopContext(http.MethodGet, "/", "").Request.Context(), user.ID, second.SessionID, ""); err != nil {
 		t.Fatalf("RevokeDesktopSessionForUser() error = %v", err)
+	}
+	if _, _, err := RequireDesktopAuth(desktopContext(http.MethodGet, "https://api.example/v1/auth/desktop/me", second.IdenityToken)); err != ErrUnauthorized {
+		t.Fatalf("RequireDesktopAuth() after revoking error = %v, want %v", err, ErrUnauthorized)
+	}
+	// The revoked app refreshing once more is no theft: the user's other sessions stay.
+	if _, err := RefreshDesktopSession(desktopContext(http.MethodPost, "https://api.example/v1/auth/desktop/refresh", ""), second.RefreshToken); err != ErrUsedRefreshToken {
+		t.Fatalf("RefreshDesktopSession() after revoking error = %v, want %v", err, ErrUsedRefreshToken)
+	}
+	if loadSession(t, browser.SessionID).IsRevoked {
+		t.Fatal("refreshing a revoked desktop session signed the user out everywhere")
 	}
 
 	sessions, _ = ListDesktopSessions(desktopContext(http.MethodGet, "/", "").Request.Context(), user.ID)
 	if len(sessions) != 0 {
 		t.Fatalf("ListDesktopSessions() after revoking = %d sessions, want 0", len(sessions))
-	}
-}
-
-func TestPassiveLoginRemembersDesktopClient(t *testing.T) {
-	setupDesktopTest(t)
-
-	token, _, err := RequestPassiveLoginTokenForClient(desktopContext(http.MethodGet, "/", "").Request.Context(), "192.0.2.1", PassiveLoginClient{Type: PassiveLoginClientDesktop, DeviceName: "PC"})
-	if err != nil {
-		t.Fatalf("RequestPassiveLoginTokenForClient() error = %v", err)
-	}
-	if got := PassiveLoginClientFor(token); got.Type != PassiveLoginClientDesktop || got.DeviceName != "PC" {
-		t.Fatalf("PassiveLoginClientFor() = %+v, want desktop PC", got)
-	}
-
-	legacy, _, err := RequestPassiveLoginToken(desktopContext(http.MethodGet, "/", "").Request.Context(), "192.0.2.1")
-	if err != nil {
-		t.Fatalf("RequestPassiveLoginToken() error = %v", err)
-	}
-	if got := PassiveLoginClientFor(legacy); got.Type != "" {
-		t.Fatalf("PassiveLoginClientFor(legacy) = %+v, want empty", got)
 	}
 }
 

@@ -148,7 +148,7 @@ func revokeDesktopDevice(c *gin.Context) {
 		return
 	}
 
-	if err := auth.RevokeDesktopSessionForUser(c.Request.Context(), user.ID, sessionID); err != nil {
+	if err := auth.RevokeDesktopSessionForUser(c.Request.Context(), user.ID, sessionID, c.ClientIP()); err != nil {
 		if err == auth.ErrInvalidSession {
 			errors.ReturnWithError(c, err)
 			return

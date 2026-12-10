@@ -76,20 +76,21 @@ func sendMail(toAddr string, mailTemplate mails.Mail, locale string) *errors.Rst
 
 	auth := smtp.PlainAuth("", os.Getenv("SMTP_USER"), os.Getenv("SMTP_PASS"), host)
 
-	tlsconfig := &tls.Config{
-		InsecureSkipVerify: true,
-		ServerName:         host,
-	}
+	tlsconfig := &tls.Config{ServerName: host}
 
 	measure.BeginBreakpoint("Dial")
 	client, err := smtp.Dial(host + ":" + port)
 	if err != nil {
 		return errors.NewFromError(err)
 	}
+	defer client.Close()
 	measure.EndBreakpoint("Dial")
 
+	// No plaintext fallback: credentials and mail content only travel over verified TLS.
 	measure.BeginBreakpoint("StartTLS")
-	client.StartTLS(tlsconfig)
+	if err = client.StartTLS(tlsconfig); err != nil {
+		return errors.NewFromError(err)
+	}
 	measure.EndBreakpoint("StartTLS")
 
 	measure.BeginBreakpoint("Sending")

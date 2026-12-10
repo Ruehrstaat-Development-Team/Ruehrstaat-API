@@ -18,7 +18,10 @@ var (
 // 9999 - unknown error
 
 var (
-	ErrInvalidToken            = errors.New(1001, *ErrPackageAuth, 401, "", "Invalid token")
+	ErrInvalidToken = errors.New(1001, *ErrPackageAuth, 401, "", "Invalid token")
+	// A wrong, expired or used approval code: the same code as ErrInvalidToken, but 400, because the
+	// caller's session is fine and must not be refreshed and retried.
+	ErrInvalidDeviceCode       = errors.New(1001, *ErrPackageAuth, 400, "", "Invalid token")
 	ErrInvalidEmail            = errors.New(1002, *ErrPackageAuth, 400, "", "Invalid email")
 	ErrInvalidActivationToken  = errors.New(1003, *ErrPackageAuth, 400, "", "Invalid activation token")
 	ErrInvalidResetToken       = errors.New(1004, *ErrPackageAuth, 400, "", "Invalid reset token")
@@ -27,7 +30,6 @@ var (
 	ErrInvalidState            = errors.New(1007, *ErrPackageAuth, 400, "", "Invalid state")
 	ErrInvalidSession          = errors.New(1008, *ErrPackageAuth, 400, "", "Invalid session")
 	ErrInvalidUserHandle       = errors.New(1009, *ErrPackageAuth, 400, "", "Invalid user handle")
-	ErrNoActivationToken       = errors.New(1010, *ErrPackageAuth, 400, "", "No activation token")
 	ErrNoActivationState       = errors.New(1011, *ErrPackageAuth, 400, "", "No activation state")
 	ErrInvalidActivationState  = errors.New(1012, *ErrPackageAuth, 400, "", "Invalid activation state")
 	ErrEmailDidNotChange       = errors.New(1013, *ErrPackageAuth, 400, "", "Email did not change")
@@ -50,7 +52,6 @@ var (
 	ErrEmailChangeNotRequested      = errors.New(2005, *ErrPackageAuth, 400, "", "Email change not requested")
 	ErrRedirectUrlMissing           = errors.New(2006, *ErrPackageAuth, 400, "", "Redirect url missing")
 	ErrStateIsMissing               = errors.New(2007, *ErrPackageAuth, 400, "", "State is missing")
-	ErrCodeIsMissing                = errors.New(2008, *ErrPackageAuth, 400, "", "Code is missing")
 	ErrDiscordNotLinked             = errors.New(2009, *ErrPackageAuth, 400, "", "Discord not linked")
 	ErrFidoNameIsMissing            = errors.New(2010, *ErrPackageAuth, 400, "", "Fido name is missing")
 	ErrOTPIsNotSet                  = errors.New(2011, *ErrPackageAuth, 400, "", "OTP is not set")
@@ -64,6 +65,8 @@ var (
 	ErrOTPAlreadySet            = errors.New(3004, *ErrPackageAuth, 409, "", "OTP already set")
 	ErrOTPAlreadyVerified       = errors.New(3005, *ErrPackageAuth, 409, "", "OTP already verified")
 	ErrDuplicateFidoDisplayName = errors.New(3006, *ErrPackageAuth, 409, "", "FIDO display name already exists")
+	// The authenticator's signature counter went backwards; the passkey is disabled.
+	ErrPasskeyCloned = errors.New(3007, *ErrPackageAuth, 403, "", "Passkey appears to be cloned")
 
 	ErrForbidden                        = errors.New(4000, *ErrPackageAuth, 403, "", "Forbidden")
 	ErrUnauthorized                     = errors.New(4001, *ErrPackageAuth, 401, "", "Unauthorized")
@@ -87,9 +90,7 @@ var (
 	ErrAdminFailedToGetFromDB    = errors.NewWithInternalMessage(8001, *ErrPackageAuth, 500, "", "Failed to get user from db", "In sentry see above error for more details.")
 	ErrAdminFailedToRegisterUser = errors.NewWithInternalMessage(8002, *ErrPackageAuth, 500, "", "Failed to register user", "In sentry see above error for more details.")
 	ErrAdminFailedToSaveToDB     = errors.NewWithInternalMessage(8003, *ErrPackageAuth, 500, "", "Failed to save user to db", "In sentry see above error for more details.")
-	ErrAdminFailedToUpdateDB     = errors.NewWithInternalMessage(8004, *ErrPackageAuth, 500, "", "Failed to update user in db", "In sentry see above error for more details.")
 
-	ErrAbsoluteExpReached             = errors.New(9001, *ErrPackageAuth, 401, "", "Absolute expiration reached")
 	ErrUsedRefreshToken               = errors.New(9002, *ErrPackageAuth, 400, "", "Used refresh token")
 	ErrRegistrationDisabled           = errors.New(9003, *ErrPackageAuth, 403, "", "Registration is disabled")
 	ErrLoginRateLimited               = errors.New(9004, *ErrPackageAuth, 429, "", "Too many failed login attempts")

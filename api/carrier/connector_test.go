@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 func TestConnectorWriteAllowed(t *testing.T) {
@@ -20,7 +21,7 @@ func TestConnectorWriteAllowed(t *testing.T) {
 	stranger := &entities.User{ID: uuid.New()}
 	owned := &entities.Carrier{ID: uuid.New(), OwnerID: &owner.ID}
 	ownerless := &entities.Carrier{ID: uuid.New()}
-	writeToken := &entities.ApiToken{HasWriteAccessTo: []uuid.UUID{owned.ID}}
+	writeToken := &entities.ApiToken{HasWriteAccessTo: pq.StringArray{owned.ID.String()}}
 
 	tests := []struct {
 		name    string
@@ -52,6 +53,9 @@ func TestConnectorWriteAllowed(t *testing.T) {
 
 func TestCarrierRoutesLimitDesktopSessions(t *testing.T) {
 	user := authtest.Setup(t)
+	if err := auth.InitializeSessions(nil); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/auth/passivelogin", nil)

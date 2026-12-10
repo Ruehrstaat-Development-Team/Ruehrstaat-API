@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	rsterrors "ruehrstaat-backend/errors"
+
+	"github.com/sevenitynet/octanox/auth/social"
 )
 
 func frontendRedirectBase() (*url.URL, *rsterrors.RstError) {
@@ -62,15 +64,20 @@ func NormalizeFrontendRedirectTarget(redirectTo string, allowEmpty bool) (string
 		if !strings.EqualFold(target.Scheme, frontendBase.Scheme) || !strings.EqualFold(target.Host, frontendBase.Host) {
 			return "", ErrInvalidRedirectUrl
 		}
-		if !redirectPathWithinBase(frontendBase.Path, target.Path) {
-			return "", ErrInvalidRedirectUrl
-		}
-		return target.String(), nil
+	} else {
+		target.Path = strings.TrimLeft(target.Path, "/")
+		target.RawPath = strings.TrimLeft(target.RawPath, "/")
+		target = frontendBase.ResolveReference(target)
 	}
 
-	target.Path = strings.TrimLeft(target.Path, "/")
-	target.RawPath = strings.TrimLeft(target.RawPath, "/")
-	return frontendBase.ResolveReference(target).String(), nil
+	// A browser resolves ".." (also encoded) and backslashes, which could leave the base path.
+	if _, err := social.ValidateSafeRedirect(target.String(), frontendBase.Scheme+"://"+frontendBase.Host); err != nil {
+		return "", ErrInvalidRedirectUrl
+	}
+	if !redirectPathWithinBase(frontendBase.Path, target.Path) {
+		return "", ErrInvalidRedirectUrl
+	}
+	return target.String(), nil
 }
 
 func ResolveFrontendPath(path string) (string, *rsterrors.RstError) {

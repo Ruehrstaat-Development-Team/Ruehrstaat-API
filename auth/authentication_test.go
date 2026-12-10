@@ -1,15 +1,17 @@
 package auth
 
 import (
-	"context"
 	"net/http"
-	"net/http/httptest"
-	"ruehrstaat-backend/db/entities"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
+	"ruehrstaat-backend/db"
+	"ruehrstaat-backend/db/entities"
+	"ruehrstaat-backend/errors"
+	"ruehrstaat-backend/util"
+
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )
 
@@ -35,211 +37,111 @@ func TestHasRecentBrowserSessionAuthTime(t *testing.T) {
 	}
 }
 
-func TestRateLimitIdentifierWithClientIP(t *testing.T) {
-	tests := []struct {
-		name       string
-		identifier string
-		clientIP   string
-		want       string
-	}{
-		{name: "with ipv4", identifier: "user@example.com", clientIP: "203.0.113.10", want: "user@example.com|ip:203.0.113.10"},
-		{name: "trims and normalizes ipv6", identifier: "user@example.com", clientIP: " 2001:db8::1 ", want: "user@example.com|ip:2001:db8::1"},
-		{name: "falls back when ip missing", identifier: "user@example.com", clientIP: "", want: "user@example.com|ip:unknown"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := rateLimitIdentifierWithClientIP(tt.identifier, tt.clientIP); got != tt.want {
-				t.Fatalf("rateLimitIdentifierWithClientIP() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestDecodeBearerIdentityTokenRejectsLegacyTokenWithoutSessionID(t *testing.T) {
-	t.Setenv("JWT_IDENTITY_SECRET", strings.Repeat("i", 32))
-
-	legacyToken, err := generateToken(getIdentityTokenSecret(), uuid.New().String(), time.Now().Add(time.Hour).Unix())
+func TestRefreshRotatesAndDetectsReuse(t *testing.T) {
+	user := setupSessions(t)
+	first, err := CreateTokenPairForUser(browserContext(http.MethodPost, "https://api.example/v1/auth/login", "", ""), user)
 	if err != nil {
-		t.Fatalf("generateToken() returned error: %v", err)
+		t.Fatalf("CreateTokenPairForUser() error = %v", err)
+	}
+	desktop, err := CreateDesktopSessionForUser(desktopContext(http.MethodPost, "https://api.example/v1/auth/passivelogin", ""), user, "PC")
+	if err != nil {
+		t.Fatalf("CreateDesktopSessionForUser() error = %v", err)
+	}
+	refresh := func(token string) (*TokenPair, *errors.RstError) {
+		return Refresh(browserContext(http.MethodPost, "https://api.example/v1/auth/refresh", "", token), token)
 	}
 
-	gin.SetMode(gin.TestMode)
-	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-	req := httptest.NewRequest("GET", "/", nil)
-	req.Header.Set("Authorization", "Bearer "+legacyToken)
-	ctx.Request = req
-
-	decoded, decodeErr := decodeBearerIdentityToken(ctx)
-	if decodeErr != ErrInvalidToken {
-		t.Fatalf("decodeBearerIdentityToken() error = %v, want %v", decodeErr, ErrInvalidToken)
+	second, err := refresh(first.RefreshToken)
+	if err != nil {
+		t.Fatalf("Refresh() error = %v", err)
 	}
-	if decoded != nil {
-		t.Fatalf("decodeBearerIdentityToken() decoded = %+v, want nil", decoded)
-	}
-}
-
-func TestPasswordResetRequestRateLimitCountsRequestsWithoutReset(t *testing.T) {
-	cleanup := setupAuthTestRedis(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	email := "user@example.com"
-	clientIP := "203.0.113.10"
-
-	for i := 0; i < PasswordResetRequestMaxAttempts; i++ {
-		if err := CheckAndIncrementPasswordResetRequestRateLimit(ctx, email, clientIP); err != nil {
-			t.Fatalf("request %d error = %v, want nil", i+1, err)
-		}
+	if len(second.RefreshToken) != 64 || second.RefreshToken == first.RefreshToken || second.SessionID != first.SessionID {
+		t.Fatalf("Refresh() = %+v, want a new opaque token for the same session", second)
 	}
 
-	if err := CheckAndIncrementPasswordResetRequestRateLimit(ctx, email, clientIP); err != ErrPasswordResetRateLimited {
-		t.Fatalf("CheckAndIncrementPasswordResetRequestRateLimit() after max requests = %v, want %v", err, ErrPasswordResetRateLimited)
+	// Right after the rotation the old token comes from a refresh racing it: refused, nothing revoked.
+	if _, err := refresh(first.RefreshToken); err != ErrUsedRefreshToken {
+		t.Fatalf("Refresh() with the just rotated token error = %v, want %v", err, ErrUsedRefreshToken)
 	}
-}
-
-func TestPasswordResetRequestRateLimitNormalizesEmail(t *testing.T) {
-	cleanup := setupAuthTestRedis(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	clientIP := "203.0.113.10"
-	variants := []string{
-		"User@Example.com",
-		" user@example.com ",
-		"USER@example.com",
-		" user@EXAMPLE.com ",
+	if loadSession(t, first.SessionID).IsRevoked {
+		t.Fatal("a refresh race revoked the session")
+	}
+	third, err := refresh(second.RefreshToken)
+	if err != nil {
+		t.Fatalf("Refresh() with the current token after a race error = %v", err)
 	}
 
-	for i := 0; i < len(variants)-1; i++ {
-		if err := CheckAndIncrementPasswordResetRequestRateLimit(ctx, variants[i], clientIP); err != nil {
-			t.Fatalf("variant %d error = %v, want nil", i+1, err)
-		}
+	// Later the replaced token is a replay: all of the user's sessions end.
+	db.DB.Model(&entities.RefreshToken{}).Where("id = ?", first.SessionID).Update("last_used_at", time.Now().Add(-time.Minute))
+	if _, err := refresh(second.RefreshToken); err != ErrUsedRefreshToken {
+		t.Fatalf("Refresh() replay error = %v, want %v", err, ErrUsedRefreshToken)
 	}
-
-	if err := CheckAndIncrementPasswordResetRequestRateLimit(ctx, variants[len(variants)-1], clientIP); err != ErrPasswordResetRateLimited {
-		t.Fatalf("CheckAndIncrementPasswordResetRequestRateLimit() with normalized variant = %v, want %v", err, ErrPasswordResetRateLimited)
+	if !loadSession(t, first.SessionID).IsRevoked || !loadSession(t, desktop.SessionID).IsRevoked {
+		t.Fatal("a refresh token replay did not revoke all of the user's sessions")
+	}
+	if _, err := refresh(third.RefreshToken); err != ErrUsedRefreshToken {
+		t.Fatalf("Refresh() after replay error = %v, want %v", err, ErrUsedRefreshToken)
 	}
 }
 
-func TestLoginOtpPasswordBindingMatches(t *testing.T) {
-	tests := []struct {
-		name         string
-		user         *entities.User
-		passwordHash string
-		want         bool
-	}{
-		{name: "matching hash", user: &entities.User{Password: "hash-1"}, passwordHash: "hash-1", want: true},
-		{name: "missing hash", user: &entities.User{Password: "hash-1"}, passwordHash: "", want: false},
-		{name: "changed password", user: &entities.User{Password: "hash-2"}, passwordHash: "hash-1", want: false},
-		{name: "missing user", user: nil, passwordHash: "hash-1", want: false},
-	}
+func TestRefreshRotatesLegacyRefreshJWTCookie(t *testing.T) {
+	user := setupSessions(t)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := loginOtpPasswordBindingMatches(tt.user, tt.passwordHash); got != tt.want {
-				t.Fatalf("loginOtpPasswordBindingMatches() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestShouldRevokeAllOnRefreshMismatch(t *testing.T) {
+	// Refresh cookies used to be JWTs, stored by the SHA-512 of the whole token.
+	sessionID := uuid.New()
 	now := time.Now()
-
-	tests := []struct {
-		name    string
-		session *entities.RefreshToken
-		want    bool
-	}{
-		{name: "missing session", session: nil, want: false},
-		{name: "already revoked session", session: &entities.RefreshToken{IsRevoked: true, ExpiresAt: now.Add(time.Hour)}, want: false},
-		{name: "expired session", session: &entities.RefreshToken{ExpiresAt: now.Add(-time.Second)}, want: false},
-		{name: "missing last used at", session: &entities.RefreshToken{ExpiresAt: now.Add(time.Hour)}, want: true},
-		{name: "recent rotation race", session: &entities.RefreshToken{ExpiresAt: now.Add(time.Hour), LastUsedAt: timePtr(now.Add(-(RefreshReplayRaceGracePeriod - time.Second)))}, want: false},
-		{name: "stale mismatch", session: &entities.RefreshToken{ExpiresAt: now.Add(time.Hour), LastUsedAt: timePtr(now.Add(-(RefreshReplayRaceGracePeriod + time.Second)))}, want: true},
+	legacy, signErr := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"iss": "Ruehrstaat Auth", "aud": "ruehrstaat.org", "sub": user.ID.String(), "sid": sessionID.String(),
+		"exp": now.Add(29 * 24 * time.Hour).Unix(), "iat": now.Unix(), "nbf": now.Unix(), "jti": uuid.NewString(),
+	}).SignedString([]byte(strings.Repeat("r", 32)))
+	if signErr != nil {
+		t.Fatal(signErr)
 	}
+	insertSession(t, sessionID, user.ID, entities.SessionTypeBrowser, legacy)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := shouldRevokeAllOnRefreshMismatch(tt.session, now); got != tt.want {
-				t.Fatalf("shouldRevokeAllOnRefreshMismatch() = %v, want %v", got, tt.want)
-			}
-		})
+	pair, err := Refresh(browserContext(http.MethodPost, "https://api.example/v1/auth/refresh", "", legacy), legacy)
+	if err != nil {
+		t.Fatalf("Refresh() with a legacy cookie error = %v", err)
 	}
-}
-
-func TestShouldRevokeAllOnLogoutAllFailure(t *testing.T) {
-	now := time.Now()
-
-	tests := []struct {
-		name    string
-		session *entities.RefreshToken
-		matched bool
-		want    bool
-	}{
-		{name: "mismatch with stale live session", session: &entities.RefreshToken{ExpiresAt: now.Add(time.Hour), LastUsedAt: timePtr(now.Add(-(RefreshReplayRaceGracePeriod + time.Second)))}, matched: false, want: true},
-		{name: "mismatch within rotation grace period", session: &entities.RefreshToken{ExpiresAt: now.Add(time.Hour), LastUsedAt: timePtr(now.Add(-(RefreshReplayRaceGracePeriod - time.Second)))}, matched: false, want: false},
-		{name: "matched live session with invalid state", session: &entities.RefreshToken{ExpiresAt: now.Add(time.Hour)}, matched: true, want: true},
-		{name: "matched revoked session", session: &entities.RefreshToken{IsRevoked: true, ExpiresAt: now.Add(time.Hour)}, matched: true, want: false},
-		{name: "matched expired session", session: &entities.RefreshToken{ExpiresAt: now.Add(-time.Second)}, matched: true, want: false},
+	if pair.SessionID != sessionID || len(pair.RefreshToken) != 64 {
+		t.Fatalf("Refresh() = %+v, want an opaque token for the legacy session", pair)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := shouldRevokeAllOnLogoutAllFailure(tt.session, tt.matched, now); got != tt.want {
-				t.Fatalf("shouldRevokeAllOnLogoutAllFailure() = %v, want %v", got, tt.want)
-			}
-		})
+	session := loadSession(t, sessionID)
+	if session.TokenHash != util.HashToken(pair.RefreshToken) || session.PreviousTokenHash == nil || *session.PreviousTokenHash != util.HashToken(legacy) {
+		t.Fatalf("session hashes = %q / %v, want the new token current and the legacy one previous", session.TokenHash, session.PreviousTokenHash)
+	}
+	if got, err := RequireSessionBoundAuth(browserContext(http.MethodGet, "https://api.example/v1/users/@me", pair.IdenityToken, pair.RefreshToken)); err != nil || got.ID != user.ID {
+		t.Fatalf("RequireSessionBoundAuth() after migration = %v, %v; want the user", got, err)
 	}
 }
 
-func TestIsTrustedServiceRequest(t *testing.T) {
-	tests := []struct {
-		name       string
-		trustedEnv string
-		request    *http.Request
-		want       bool
-	}{
-		{
-			name:       "rejects spoofed service user agent from untrusted remote",
-			trustedEnv: "198.51.100.10/32",
-			request: &http.Request{
-				RemoteAddr: "203.0.113.20:1234",
-				Header:     http.Header{"User-Agent": []string{"cloudflare-access"}},
-			},
-			want: false,
-		},
-		{
-			name:       "accepts service user agent from trusted remote",
-			trustedEnv: "198.51.100.10/32",
-			request: &http.Request{
-				RemoteAddr: "198.51.100.10:1234",
-				Header:     http.Header{"User-Agent": []string{"cloudflare-access"}},
-			},
-			want: true,
-		},
-		{
-			name:       "rejects trusted remote without service user agent",
-			trustedEnv: "198.51.100.10/32",
-			request: &http.Request{
-				RemoteAddr: "198.51.100.10:1234",
-				Header:     http.Header{"User-Agent": []string{"Go-http-client/1.1"}},
-			},
-			want: false,
-		},
+func TestLogoutRevokesSessions(t *testing.T) {
+	user := setupSessions(t)
+	login := func() *TokenPair {
+		pair, err := CreateTokenPairForUser(browserContext(http.MethodPost, "https://api.example/v1/auth/login", "", ""), user)
+		if err != nil {
+			t.Fatalf("CreateTokenPairForUser() error = %v", err)
+		}
+		return pair
+	}
+	first, second := login(), login()
+
+	if err := Logout(browserContext(http.MethodPost, "https://api.example/v1/auth/logout", "", first.RefreshToken), first.RefreshToken, false); err != nil {
+		t.Fatalf("Logout() error = %v", err)
+	}
+	if !loadSession(t, first.SessionID).IsRevoked || loadSession(t, second.SessionID).IsRevoked {
+		t.Fatal("Logout() did not revoke exactly its own session")
+	}
+	// The access token of a revoked session stops working at once.
+	if _, err := RequireSessionBoundAuth(browserContext(http.MethodGet, "https://api.example/v1/users/@me", first.IdenityToken, first.RefreshToken)); err != ErrUnauthorized {
+		t.Fatalf("RequireSessionBoundAuth() after logout error = %v, want %v", err, ErrUnauthorized)
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("TRUSTED_PROXIES", tt.trustedEnv)
-			if got := isTrustedServiceRequest(tt.request); got != tt.want {
-				t.Fatalf("isTrustedServiceRequest() = %v, want %v", got, tt.want)
-			}
-		})
+	third := login()
+	if err := Logout(browserContext(http.MethodPost, "https://api.example/v1/auth/logout/all", "", second.RefreshToken), second.RefreshToken, true); err != nil {
+		t.Fatalf("Logout(all) error = %v", err)
 	}
-}
-
-func timePtr(value time.Time) *time.Time {
-	return &value
+	if !loadSession(t, second.SessionID).IsRevoked || !loadSession(t, third.SessionID).IsRevoked {
+		t.Fatal("Logout(all) left a session signed in")
+	}
 }

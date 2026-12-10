@@ -1,12 +1,8 @@
 package users
 
 import (
-	"ruehrstaat-backend/logging"
-
 	"github.com/gin-gonic/gin"
 )
-
-var log = logging.Logger{Package: "api-users"}
 
 func RegisterRoutes(api *gin.RouterGroup) {
 	usersApi := api.Group("/users")

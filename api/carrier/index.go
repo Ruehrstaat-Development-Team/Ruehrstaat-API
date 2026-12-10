@@ -3,7 +3,6 @@ package carrier
 import (
 	"net/http"
 	"ruehrstaat-backend/auth"
-	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/logging"
@@ -52,20 +51,16 @@ func carrierTokenAuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// check if "X-RST-User-Id" and "X-RST-Token" headers are set
 		if c.GetHeader("X-RST-User-Id") != "" {
-			token := auth.AuthenticateApiToken(c)
-			if token == nil {
-				errors.MiddlewareAbortWithError(c, carrier.ErrUnauthorized)
+			token, user, err := auth.AuthenticateApiToken(c)
+			if err != nil {
+				if err != auth.ErrServer {
+					err = carrier.ErrUnauthorized
+				}
+				errors.MiddlewareAbortWithError(c, err)
 				return
 			}
 
 			c.Set("token", token)
-
-			user := &entities.User{}
-			if res := db.DB.Where("id = ?", &token.UserID).First(user); res.Error != nil {
-				errors.MiddlewareAbortWithError(c, carrier.ErrUnauthorized)
-				return
-			}
-
 			c.Set("user", user)
 		} else {
 			current, authErr := auth.RequireSessionBoundAuth(c)

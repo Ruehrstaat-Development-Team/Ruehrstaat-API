@@ -35,14 +35,16 @@ const (
 	Event2FAEnabled            SecurityEventType = "2FA_ENABLED"
 	Event2FADisabled           SecurityEventType = "2FA_DISABLED"
 	Event2FAFailed             SecurityEventType = "2FA_FAILED"
-	Event2FABackupCodeUsed     SecurityEventType = "2FA_BACKUP_CODE_USED"
+	Event2FASuccess            SecurityEventType = "2FA_SUCCESS"
+	EventReauthSuccess         SecurityEventType = "REAUTH_SUCCESS"
+	EventDeviceApproved        SecurityEventType = "DEVICE_APPROVED"
 	EventEmailChangeRequest    SecurityEventType = "EMAIL_CHANGE_REQUEST"
 	EventEmailChanged          SecurityEventType = "EMAIL_CHANGED"
 	EventEmailChangeFailed     SecurityEventType = "EMAIL_CHANGE_FAILED"
 	EventFido2Registered       SecurityEventType = "FIDO2_REGISTERED"
 	EventFido2Removed          SecurityEventType = "FIDO2_REMOVED"
-	EventFido2LoginSuccess     SecurityEventType = "FIDO2_LOGIN_SUCCESS"
 	EventFido2LoginFailed      SecurityEventType = "FIDO2_LOGIN_FAILED"
+	EventFido2Cloned           SecurityEventType = "FIDO2_CLONED"
 	EventDiscordLinked         SecurityEventType = "DISCORD_LINKED"
 	EventDiscordLinkFailed     SecurityEventType = "DISCORD_LINK_FAILED"
 	EventDiscordUnlinked       SecurityEventType = "DISCORD_UNLINKED"
@@ -121,10 +123,6 @@ func LogSecurityEvent(event SecurityEvent) {
 	_, _ = securityLogWriter.Write(append(data, '\n'))
 }
 
-func LogLoginSuccess(userID uuid.UUID, email, ipAddress, userAgent string) {
-	LogSecurityEvent(SecurityEvent{EventType: EventLoginSuccess, UserID: &userID, Email: email, IPAddress: ipAddress, UserAgent: userAgent, Success: true})
-}
-
 func LogLoginFailed(email, ipAddress, userAgent, reason string) {
 	LogSecurityEvent(SecurityEvent{EventType: EventLoginFailed, Email: email, IPAddress: ipAddress, UserAgent: userAgent, Success: false, ErrorReason: reason})
 }
@@ -155,20 +153,4 @@ func LogRegistrationFailed(email, ipAddress, reason string) {
 
 func LogAccountActivated(userID uuid.UUID, email, ipAddress string) {
 	LogSecurityEvent(SecurityEvent{EventType: EventAccountActivated, UserID: &userID, Email: email, IPAddress: ipAddress, Success: true})
-}
-
-func Log2FAEnabled(userID uuid.UUID, email, ipAddress string) {
-	LogSecurityEvent(SecurityEvent{EventType: Event2FAEnabled, UserID: &userID, Email: email, IPAddress: ipAddress, Success: true})
-}
-
-func Log2FADisabled(userID uuid.UUID, email, ipAddress string) {
-	LogSecurityEvent(SecurityEvent{EventType: Event2FADisabled, UserID: &userID, Email: email, IPAddress: ipAddress, Success: true})
-}
-
-func Log2FAFailed(userID uuid.UUID, email, ipAddress, reason string) {
-	LogSecurityEvent(SecurityEvent{EventType: Event2FAFailed, UserID: &userID, Email: email, IPAddress: ipAddress, Success: false, ErrorReason: reason})
-}
-
-func LogSessionRevoked(userID uuid.UUID, ipAddress string, sessionID uuid.UUID) {
-	LogSecurityEvent(SecurityEvent{EventType: EventSessionRevoked, UserID: &userID, IPAddress: ipAddress, Success: true, Details: map[string]any{"session_id": sessionID.String()}})
 }

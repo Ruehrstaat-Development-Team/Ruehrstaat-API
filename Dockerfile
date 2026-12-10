@@ -1,4 +1,4 @@
-FROM golang:1.22-alpine as build
+FROM golang:1.27-alpine AS build
 
 WORKDIR /app
 
@@ -10,9 +10,12 @@ COPY . .
 
 RUN GOOS=linux go build -o .bin/app
 
-FROM alpine:latest as runtime
+FROM alpine:latest AS runtime
 
 WORKDIR /app
+
+# In release mode octanox answers wildcard CORS without credentials.
+ENV GIN_MODE=release
 
 COPY --from=build /app/.bin/app ./.bin/app
 

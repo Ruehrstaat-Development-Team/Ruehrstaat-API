@@ -36,8 +36,6 @@ func Initialize() error {
 	}
 
 	Redis = rdb
-
-	initializeLocking()
 	return nil
 }
 
@@ -58,35 +56,8 @@ func BeginState(category string, payload any, duration time.Duration) string {
 	return stateKey
 }
 
-func BeginSpecificState(category string, state string, payload any, duration time.Duration) {
-	data, err := jsoniter.Marshal(payload)
-	if err != nil {
-		panic(err)
-	}
-
-	Redis.Set(context.Background(), "state:"+category+":"+state, string(data), duration)
-}
-
 func GetState(category string, state string, payload any) bool {
 	data, err := Redis.Get(context.Background(), "state:"+category+":"+state).Result()
-	if err != nil {
-		if err == redis.Nil {
-			return false
-		}
-
-		panic(err)
-	}
-
-	err = jsoniter.Unmarshal([]byte(data), payload)
-	if err != nil {
-		panic(err)
-	}
-
-	return true
-}
-
-func EndState(category string, state string, payload any) bool {
-	data, err := Redis.GetDel(context.Background(), "state:"+category+":"+state).Result()
 	if err != nil {
 		if err == redis.Nil {
 			return false
@@ -110,18 +81,4 @@ func DeleteState(category string, state string) bool {
 	}
 
 	return deleted > 0
-}
-
-// Checks if a cached state exists.
-func HasState(category string, state string) bool {
-	_, err := Redis.Get(context.Background(), "state:"+category+":"+state).Result()
-	if err != nil {
-		if err == redis.Nil {
-			return false
-		}
-
-		panic(err)
-	}
-
-	return true
 }

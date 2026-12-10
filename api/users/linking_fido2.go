@@ -1,6 +1,8 @@
 package users
 
 import (
+	"unicode/utf8"
+
 	"ruehrstaat-backend/api/dtoerr"
 	"ruehrstaat-backend/auth"
 	"ruehrstaat-backend/db"
@@ -11,8 +13,11 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 )
 
+// maxPasskeyNameLength matches the website's input (maxlength="64").
+const maxPasskeyNameLength = 64
+
 func beginFido2Link(c *gin.Context) {
-	user, session, err := auth.RequireFreshBrowserSession(c)
+	user, _, err := auth.RequireFreshBrowserSession(c)
 	if err != nil {
 		c.Error(err.Error())
 		errors.ReturnWithError(c, err)
@@ -20,21 +25,25 @@ func beginFido2Link(c *gin.Context) {
 	}
 
 	displayName := c.Query("display_name")
+	if utf8.RuneCountInString(displayName) > maxPasskeyNameLength {
+		errors.ReturnWithError(c, dtoerr.InvalidDTO)
+		return
+	}
 	if displayName == "" {
 		displayName = user.Email + " FIDO2 Schlüssel"
 	}
 
-	state, options, err := auth.BeginFido2Register(user, session, displayName)
+	state, options, err := auth.BeginPasskeyRegistration(c, user, displayName)
 	if err != nil {
-		c.Error(err.Error())
-		panic(err)
+		errors.ReturnWithError(c, err)
+		return
 	}
 
 	c.JSON(200, gin.H{"state": state, "options": options})
 }
 
 func endFido2Link(c *gin.Context) {
-	user, session, err := auth.RequireFreshBrowserSession(c)
+	user, _, err := auth.RequireFreshBrowserSession(c)
 	if err != nil {
 		c.Error(err.Error())
 		errors.ReturnWithError(c, err)
@@ -54,15 +63,9 @@ func endFido2Link(c *gin.Context) {
 		return
 	}
 
-	err = auth.FinishFido2Register(c, state, user, session, pcc)
-	if err != nil {
-		if err == auth.ErrInvalidState || err == auth.ErrDuplicateFidoDisplayName || err == auth.ErrInvalidFido2Ceremony {
-			errors.ReturnWithError(c, err)
-			return
-		}
-
-		c.Error(err.Error())
-		panic(err)
+	if err := auth.FinishPasskeyRegistration(c, user, state, pcc); err != nil {
+		errors.ReturnWithError(c, err)
+		return
 	}
 
 	c.JSON(200, gin.H{"success": true})
@@ -104,9 +107,14 @@ func getFido2Links(c *gin.Context) {
 		panic(res.Error)
 	}
 
-	formatted := []string{}
+	type passkey struct {
+		DisplayName string `json:"displayName"`
+		// Set when a sign-in looked like a cloned authenticator; the passkey no longer signs in.
+		Disabled bool `json:"disabled"`
+	}
+	formatted := []passkey{}
 	for _, login := range logins {
-		formatted = append(formatted, login.DisplayName)
+		formatted = append(formatted, passkey{DisplayName: login.DisplayName, Disabled: login.Disabled})
 	}
 
 	c.JSON(200, formatted)

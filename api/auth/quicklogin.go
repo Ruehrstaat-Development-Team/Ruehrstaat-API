@@ -3,22 +3,15 @@ package auth
 import (
 	"ruehrstaat-backend/api/dtoerr"
 	"ruehrstaat-backend/auth"
-	"ruehrstaat-backend/db"
-	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
 
 	"github.com/gin-gonic/gin"
 )
 
 func requestQuickLoginToken(c *gin.Context) {
-	token, sessionId, err := auth.RequestQuickLoginToken(c.Request.Context(), c.ClientIP())
+	token, sessionId, err := auth.StartQuickLogin(c)
 	if err != nil {
-		c.Error(err.Error())
-		if err == auth.ErrQuickloginRequestRateLimited {
-			errors.ReturnWithError(c, err)
-			return
-		}
-		errors.ReturnWithError(c, auth.ErrQuickloginTokenRequestFailed)
+		errors.ReturnWithError(c, err)
 		return
 	}
 
@@ -30,7 +23,8 @@ type verifyQuickLoginTokenDTO struct {
 }
 
 func verifyQuickLoginToken(c *gin.Context) {
-	user, err := auth.RequireSessionBoundAuth(c)
+	// Approving signs another device in, so it needs a recent sign-in.
+	user, session, err := auth.RequireFreshBrowserSession(c)
 	if err != nil {
 		errors.ReturnWithError(c, err)
 		return
@@ -42,16 +36,8 @@ func verifyQuickLoginToken(c *gin.Context) {
 		return
 	}
 
-	token := verifyDTO.Token
-
-	err = auth.VerifyQuickLoginToken(c.Request.Context(), token, user)
-	if err != nil {
-		c.Error(err.Error())
-		if err == auth.ErrQuickloginRateLimited || err == auth.ErrInvalidToken {
-			errors.ReturnWithError(c, err)
-			return
-		}
-		errors.ReturnWithError(c, auth.ErrQuickloginTokenValidationFailed)
+	if err := auth.ApproveQuickLogin(c, verifyDTO.Token, user, session); err != nil {
+		errors.ReturnWithError(c, err)
 		return
 	}
 
@@ -75,41 +61,11 @@ func completeQuickLogin(c *gin.Context) {
 		return
 	}
 
-	token := dto.Token
-	sessionID := dto.SessionID
-
-	userId, err := auth.CompleteQuickLogin(token, sessionID)
+	pair, err := auth.PollQuickLogin(c, dto.SessionID)
 	if err != nil {
-		c.Error(err.Error())
-		errors.ReturnWithError(c, auth.ErrQuickloginCompletionFailed)
+		errors.ReturnWithError(c, err)
 		return
 	}
 
-	var user entities.User
-	if res := db.DB.Where("id = ?", userId).First(&user); res.Error != nil {
-		c.Error(res.Error)
-		errors.ReturnWithError(c, auth.ErrQuickloginCompletionFailed)
-		return
-	}
-
-	if err := auth.CheckUserLoginAllowance(&user); err != nil {
-		c.Error(err.Error())
-		if err == auth.ErrUserBanned {
-			errors.ReturnWithError(c, auth.ErrUserBanned)
-		} else if err == auth.ErrUserNotActivated {
-			errors.ReturnWithError(c, auth.ErrUserNotActivated)
-		} else {
-			errors.ReturnWithError(c, auth.ErrQuickloginCompletionFailed)
-		}
-		return
-	}
-
-	jwttoken, err := auth.CreateTokenPairForUser(c, &user)
-	if err != nil {
-		c.Error(err.Error())
-		errors.ReturnWithError(c, auth.ErrQuickloginCompletionFailed)
-		return
-	}
-
-	writeSessionTokenResponse(c, jwttoken)
+	writeSessionTokenResponse(c, pair)
 }

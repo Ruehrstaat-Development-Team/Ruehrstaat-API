@@ -53,11 +53,3 @@ func TestFidoDecryptStringFailsClosedWithoutKey(t *testing.T) {
 		t.Fatal("FidoDecryptString() error = nil, want error")
 	}
 }
-
-func TestFidoEncryptStringRequiresKey(t *testing.T) {
-	t.Setenv("FIDO_ENC_KEY", "")
-
-	if _, err := FidoEncryptString("secret"); err == nil {
-		t.Fatal("FidoEncryptString() error = nil, want error")
-	}
-}

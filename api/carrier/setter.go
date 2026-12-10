@@ -159,21 +159,24 @@ func updateCarrierOverride(c *gin.Context) {
 	cr.Balance = carrierDto.Balance
 	cr.ReserveBalance = carrierDto.ReserveBalance
 
-	// add Owner
-	if carrierDto.OwnerID != nil {
-		// if exists set owner and owner id
-		user := entities.User{}
-		if res := db.DB.Where("id = ?", carrierDto.OwnerID).First(&user); res.Error != nil {
-			errors.ReturnWithError(c, carrier.ErrInvalidUserId)
-			return
-		}
+	// Only admins and full-write tokens may reassign or clear the owner, as in PATCH;
+	// everyone else keeps the current owner.
+	if user.IsAdmin || (token != nil && token.HasFullWriteAccess) {
+		if carrierDto.OwnerID != nil {
+			// if exists set owner and owner id
+			user := entities.User{}
+			if res := db.DB.Where("id = ?", carrierDto.OwnerID).First(&user); res.Error != nil {
+				errors.ReturnWithError(c, carrier.ErrInvalidUserId)
+				return
+			}
 
-		cr.Owner = &user
-		cr.OwnerID = carrierDto.OwnerID
-	} else {
-		// if not exists remove owner and owner id
-		cr.Owner = nil
-		cr.OwnerID = nil
+			cr.Owner = &user
+			cr.OwnerID = carrierDto.OwnerID
+		} else {
+			// if not exists remove owner and owner id
+			cr.Owner = nil
+			cr.OwnerID = nil
+		}
 	}
 
 	// add DockingAccess and Category

@@ -18,8 +18,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/lindell/go-burner-email-providers/burner"
-	"github.com/pquerna/otp/totp"
-	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -151,10 +149,6 @@ func Register(c *gin.Context, email string, password string, cmdrName string, as
 	if cmdrName == "" {
 		return ErrCmdrNameRequired
 	}
-	if err := checkRegistrationRateLimit(c.Request.Context(), email); err != nil {
-		logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventRegistrationRateLimit, Email: email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "rate_limited"})
-		return err
-	}
 
 	var user *entities.User
 	activationToken := ""
@@ -180,12 +174,12 @@ func Register(c *gin.Context, email string, password string, cmdrName string, as
 			return err.Error()
 		}
 
-		hashed, err := bcrypt.GenerateFromPassword([]byte(password), BcryptCost)
+		hashed, err := passwords.Hash(password)
 		if err != nil {
 			return err
 		}
 
-		user = &entities.User{ID: uuid.New(), Email: email, Password: string(hashed), CmdrName: cmdrName, IsAdmin: asAdmin, IsActivated: asAdmin}
+		user = &entities.User{ID: uuid.New(), Email: email, Password: hashed, CmdrName: cmdrName, IsAdmin: asAdmin, IsActivated: asAdmin}
 		if !asAdmin {
 			var genErr *errors.RstError
 			activationToken, genErr = generateCustomToken(user.ID.String(), "Ruehrstaat-Squadron Account Activation", 72)
@@ -221,7 +215,6 @@ func Register(c *gin.Context, email string, password string, cmdrName string, as
 		return nil
 	})
 	if txErr != nil {
-		incrementRegistrationFailedAttempt(c.Request.Context(), email)
 		switch txErr.Error() {
 		case ErrInvalidEmail.String():
 			logging.LogRegistrationFailed(email, c.ClientIP(), "invalid_email")
@@ -238,7 +231,6 @@ func Register(c *gin.Context, email string, password string, cmdrName string, as
 		}
 	}
 
-	resetRegistrationFailedAttempts(c.Request.Context(), email)
 	if user != nil {
 		logging.LogRegistrationSuccess(user.ID, email, c.ClientIP())
 	}
@@ -367,186 +359,100 @@ func ResetPassword(c *gin.Context, userID uuid.UUID, token string, password stri
 		return err
 	}
 
-	hashed, berr := bcrypt.GenerateFromPassword([]byte(password), BcryptCost)
-	if berr != nil {
-		return errors.NewFromError(berr)
+	user := &entities.User{}
+	if err := db.DB.WithContext(c.Request.Context()).Where("id = ?", userID).First(user).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return ErrUserNotFound
+		}
+		return errors.NewDBErrorFromError(err)
+	}
+	fail := func(reason string, rstErr *errors.RstError) *errors.RstError {
+		logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventPasswordResetFailed, UserID: &userID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: reason})
+		return rstErr
+	}
+	if rstErr := checkResetToken(user, token); rstErr != nil {
+		return fail("invalid_token", rstErr)
+	}
+	if rstErr := verifySecondFactor(c, user, otp); rstErr != nil {
+		return fail("invalid_otp", rstErr)
 	}
 
-	var userEmail string
-	otpChecked := false
+	hashed, herr := passwords.Hash(password)
+	if herr != nil {
+		return errors.NewFromError(herr)
+	}
+
 	if err := user_service.WithLockedUser(c.Request.Context(), db.DB, userID, func(tx *gorm.DB, lockedUser *entities.User) error {
-		userEmail = lockedUser.Email
-		if lockedUser.PasswordResetToken == nil {
-			return ErrResetNotRequested.Error()
-		}
-		if util.HashToken(token) != *lockedUser.PasswordResetToken {
-			return ErrInvalidResetToken.Error()
-		}
-
-		columns := []string{"Password", "PasswordResetToken"}
-		if lockedUser.HasTwoFactor() {
-			otpChecked = true
-			if err := checkOtpRateLimit(c.Request.Context(), lockedUser.ID.String()); err != nil {
-				return err.Error()
-			}
-			if otp == nil {
-				return ErrUserOtpMissing.Error()
-			}
-
-			plainSecret := ""
-			if lockedUser.OtpSecret != nil {
-				if dec, err := OtpDecryptString(*lockedUser.OtpSecret); err == nil {
-					plainSecret = dec
-				}
-			}
-			if !totp.Validate(*otp, plainSecret) {
-				if !consumeBackupCodeFromUser(lockedUser, *otp) {
-					return ErrUserOtpWrong.Error()
-				}
-				columns = append(columns, "OtpBackupCodes")
-			}
-		}
-
-		lockedUser.Password = string(hashed)
+		lockedUser.Password = hashed
 		lockedUser.PasswordResetToken = nil
-		if err := user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, columns...); err != nil {
+		if err := user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, "Password", "PasswordResetToken"); err != nil {
 			return err
 		}
-
 		if err := RevokeAllSessionsForUserTx(c.Request.Context(), tx, lockedUser.ID); err != nil {
 			return err
 		}
-
 		return RevokeApiTokensForUser(c.Request.Context(), tx, lockedUser.ID)
 	}); err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return ErrUserNotFound
 		}
-		switch err.Error() {
-		case ErrResetNotRequested.String():
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventPasswordResetFailed, UserID: &userID, Email: userEmail, IPAddress: c.ClientIP(), Success: false, ErrorReason: "reset_not_requested"})
-			return ErrResetNotRequested
-		case ErrInvalidResetToken.String():
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventPasswordResetFailed, UserID: &userID, Email: userEmail, IPAddress: c.ClientIP(), Success: false, ErrorReason: "invalid_token"})
-			return ErrInvalidResetToken
-		case ErrUserOtpMissing.String():
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventPasswordResetFailed, UserID: &userID, Email: userEmail, IPAddress: c.ClientIP(), Success: false, ErrorReason: "otp_missing"})
-			return ErrUserOtpMissing
-		case ErrUserOtpWrong.String():
-			incrementOtpFailedAttempt(c.Request.Context(), userID.String())
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventPasswordResetFailed, UserID: &userID, Email: userEmail, IPAddress: c.ClientIP(), Success: false, ErrorReason: "invalid_otp"})
-			logging.Log2FAFailed(userID, userEmail, c.ClientIP(), "invalid_otp")
-			return ErrUserOtpWrong
-		case ErrUserOtpRateLimited.String():
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventPasswordResetFailed, UserID: &userID, Email: userEmail, IPAddress: c.ClientIP(), Success: false, ErrorReason: "otp_rate_limited"})
-			return ErrUserOtpRateLimited
-		default:
-			return errors.NewDBErrorFromError(err)
-		}
+		return errors.NewDBErrorFromError(err)
 	}
 
-	if otpChecked {
-		resetOtpFailedAttempts(c.Request.Context(), userID.String())
+	logging.LogPasswordReset(userID, user.Email, c.ClientIP())
+	return nil
+}
+
+func checkResetToken(user *entities.User, token string) *errors.RstError {
+	if user.PasswordResetToken == nil {
+		return ErrResetNotRequested
 	}
-	logging.LogPasswordReset(userID, userEmail, c.ClientIP())
+	if util.HashToken(token) != *user.PasswordResetToken {
+		return ErrInvalidResetToken
+	}
 	return nil
 }
 
 func ChangePassword(c *gin.Context, user *entities.User, oldPassword string, newPassword string, otp *string) *errors.RstError {
+	fail := func(reason string, rstErr *errors.RstError) *errors.RstError {
+		logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventPasswordChangeFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: reason})
+		return rstErr
+	}
 	if err := validatePasswordStrength(newPassword); err != nil {
-		logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventPasswordChangeFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "weak_password"})
-		return err
+		return fail("weak_password", err)
+	}
+	if err := changePasswordLimit.reserve(c, user.ID.String()); err != nil {
+		return fail("rate_limited", err)
+	}
+	// No upgrade of the old hash: it is replaced below.
+	if _, err := passwords.Verify(oldPassword, user.Password); err != nil {
+		return fail("invalid_credentials", ErrInvalidCredentials)
+	}
+	if err := verifySecondFactor(c, user, otp); err != nil {
+		return fail("invalid_otp", err)
 	}
 
-	hashed, err := bcrypt.GenerateFromPassword([]byte(newPassword), BcryptCost)
+	hashed, err := passwords.Hash(newPassword)
 	if err != nil {
 		return errors.NewFromError(err)
 	}
 
-	otpChecked := false
 	if err := user_service.WithLockedUser(c.Request.Context(), db.DB, user.ID, func(tx *gorm.DB, lockedUser *entities.User) error {
-		if err := bcrypt.CompareHashAndPassword([]byte(lockedUser.Password), []byte(oldPassword)); err != nil {
-			return ErrInvalidCredentials.Error()
-		}
-
-		columns := []string{"Password"}
-		if lockedUser.HasTwoFactor() {
-			otpChecked = true
-			if err := checkOtpRateLimit(c.Request.Context(), lockedUser.ID.String()); err != nil {
-				return err.Error()
-			}
-			if otp == nil {
-				return ErrUserOtpMissing.Error()
-			}
-
-			plainSecret := ""
-			if lockedUser.OtpSecret != nil {
-				if dec, err := OtpDecryptString(*lockedUser.OtpSecret); err == nil {
-					plainSecret = dec
-				}
-			}
-			if !totp.Validate(*otp, plainSecret) {
-				if !consumeBackupCodeFromUser(lockedUser, *otp) {
-					return ErrUserOtpWrong.Error()
-				}
-				columns = append(columns, "OtpBackupCodes")
-			}
-		}
-
-		lockedUser.Password = string(hashed)
-		if err := user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, columns...); err != nil {
+		lockedUser.Password = hashed
+		if err := user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, "Password"); err != nil {
 			return err
 		}
-
 		if err := RevokeAllSessionsForUserTx(c.Request.Context(), tx, lockedUser.ID); err != nil {
 			return err
 		}
-
 		return RevokeApiTokensForUser(c.Request.Context(), tx, lockedUser.ID)
-	}); err != nil {
-		switch err.Error() {
-		case ErrInvalidCredentials.String():
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventPasswordChangeFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "invalid_credentials"})
-			return ErrInvalidCredentials
-		case ErrUserOtpMissing.String():
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventPasswordChangeFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "otp_missing"})
-			return ErrUserOtpMissing
-		case ErrUserOtpWrong.String():
-			incrementOtpFailedAttempt(c.Request.Context(), user.ID.String())
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventPasswordChangeFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "invalid_otp"})
-			logging.Log2FAFailed(user.ID, user.Email, c.ClientIP(), "invalid_otp")
-			return ErrUserOtpWrong
-		case ErrUserOtpRateLimited.String():
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventPasswordChangeFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "otp_rate_limited"})
-			return ErrUserOtpRateLimited
-		default:
-			return errors.NewDBErrorFromError(err)
-		}
-	}
-
-	if otpChecked {
-		resetOtpFailedAttempts(c.Request.Context(), user.ID.String())
-	}
-	logging.LogPasswordChanged(user.ID, user.Email, c.ClientIP())
-	return nil
-}
-
-func GenerateEmailChangeToken(c *gin.Context, user *entities.User) *errors.RstError {
-	token, err := generateCustomToken(user.ID.String(), "Ruehrstaat-Squadron email change", 72)
-	if err != nil {
-		return err
-	}
-
-	hashed := util.HashToken(token)
-	if err := user_service.WithLockedUser(c.Request.Context(), db.DB, user.ID, func(tx *gorm.DB, lockedUser *entities.User) error {
-		lockedUser.EmailChangeToken = &hashed
-		return user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, "EmailChangeToken")
 	}); err != nil {
 		return errors.NewDBErrorFromError(err)
 	}
 
-	ref := createFrontendTokenReference(emailChangeLinkRefCategory, token)
-	return mailer.SendMailGraceful(user.Email, mails.ChangeEmailMail{UserID: user.ID, Email: user.Email, CmdrName: user.CmdrName, Ref: ref}, mailLocaleForUser(user))
+	changePasswordLimit.reset(c, user.ID.String())
+	logging.LogPasswordChanged(user.ID, user.Email, c.ClientIP())
+	return nil
 }
 
 func InitiateEmailChange(c *gin.Context, user *entities.User, newEmail string, password string, otp *string) *errors.RstError {
@@ -554,21 +460,34 @@ func InitiateEmailChange(c *gin.Context, user *entities.User, newEmail string, p
 	if err := ValidateUserEmailAddress(newEmail); err != nil {
 		return err
 	}
+	fail := func(reason string, rstErr *errors.RstError) *errors.RstError {
+		logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventEmailChangeFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: reason})
+		return rstErr
+	}
+	if err := changeEmailLimit.reserve(c, user.ID.String()); err != nil {
+		return fail("rate_limited", err)
+	}
+	ok, upgradeErr := checkPassword(c.Request.Context(), user, password)
+	if upgradeErr != nil {
+		_ = c.Error(upgradeErr)
+	}
+	if !ok {
+		return fail("invalid_credentials", ErrInvalidCredentials)
+	}
+	if err := verifySecondFactor(c, user, otp); err != nil {
+		return fail("invalid_otp", err)
+	}
 
 	token, err := generateCustomToken(user.ID.String(), "Ruehrstaat-Squadron email change", 72)
 	if err != nil {
 		return err
 	}
 	hashed := util.HashToken(token)
-	var previousBackupCodes []string
-	backupCodesChanged := false
-	otpChecked := false
 
 	err2 := user_service.WithLockedUser(c.Request.Context(), db.DB, user.ID, func(tx *gorm.DB, lockedUser *entities.User) error {
 		if err := acquireNormalizedEmailLock(tx, newEmail); err != nil {
 			return err
 		}
-		previousBackupCodes = append([]string{}, lockedUser.OtpBackupCodes...)
 
 		var existing entities.User
 		if err := tx.Where(normalizedEmailWhereClauseExcludingID(), newEmail, lockedUser.ID).First(&existing).Error; err == nil {
@@ -577,62 +496,17 @@ func InitiateEmailChange(c *gin.Context, user *entities.User, newEmail string, p
 			return err
 		}
 
-		if err := bcrypt.CompareHashAndPassword([]byte(lockedUser.Password), []byte(password)); err != nil {
-			return ErrInvalidCredentials.Error()
-		}
-
-		columns := []string{"NewEmail", "EmailChangeToken"}
-		if lockedUser.HasTwoFactor() {
-			otpChecked = true
-			if err := checkOtpRateLimit(c.Request.Context(), lockedUser.ID.String()); err != nil {
-				return err.Error()
-			}
-			if otp == nil {
-				return ErrUserOtpMissing.Error()
-			}
-
-			plainSecret := ""
-			if lockedUser.OtpSecret != nil {
-				if dec, err := OtpDecryptString(*lockedUser.OtpSecret); err == nil {
-					plainSecret = dec
-				}
-			}
-			if !totp.Validate(*otp, plainSecret) {
-				if !consumeBackupCodeFromUser(lockedUser, *otp) {
-					return ErrUserOtpWrong.Error()
-				}
-				backupCodesChanged = true
-				columns = append(columns, "OtpBackupCodes")
-			}
-		}
-
 		lockedUser.NewEmail = &newEmail
 		lockedUser.EmailChangeToken = &hashed
-		return user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, columns...)
+		return user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, "NewEmail", "EmailChangeToken")
 	})
 	if err2 != nil {
-		switch err2.Error() {
-		case ErrEmailTaken.String():
+		if err2.Error() == ErrEmailTaken.String() {
 			return ErrEmailTaken
-		case ErrInvalidCredentials.String():
-			return ErrInvalidCredentials
-		case ErrUserOtpMissing.String():
-			return ErrUserOtpMissing
-		case ErrUserOtpWrong.String():
-			incrementOtpFailedAttempt(c.Request.Context(), user.ID.String())
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventEmailChangeFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "invalid_otp"})
-			return ErrUserOtpWrong
-		case ErrUserOtpRateLimited.String():
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventEmailChangeFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "otp_rate_limited"})
-			return ErrUserOtpRateLimited
-		default:
-			return errors.NewDBErrorFromError(err2)
 		}
+		return errors.NewDBErrorFromError(err2)
 	}
-
-	if otpChecked {
-		resetOtpFailedAttempts(c.Request.Context(), user.ID.String())
-	}
+	changeEmailLimit.reset(c, user.ID.String())
 
 	ref := createFrontendTokenReference(emailChangeLinkRefCategory, token)
 	receiver, mail := buildChangeEmailConfirmationMail(user, newEmail, ref)
@@ -641,12 +515,7 @@ func InitiateEmailChange(c *gin.Context, user *entities.User, newEmail string, p
 		_ = user_service.WithLockedUser(c.Request.Context(), db.DB, user.ID, func(tx *gorm.DB, lockedUser *entities.User) error {
 			lockedUser.EmailChangeToken = nil
 			lockedUser.NewEmail = nil
-			columns := []string{"EmailChangeToken", "NewEmail"}
-			if backupCodesChanged {
-				lockedUser.OtpBackupCodes = previousBackupCodes
-				columns = append(columns, "OtpBackupCodes")
-			}
-			return user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, columns...)
+			return user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, "EmailChangeToken", "NewEmail")
 		})
 		return err
 	}

@@ -2,7 +2,8 @@ package auth
 
 import (
 	"context"
-	"strings"
+	stdErrors "errors"
+	"fmt"
 	"time"
 
 	"ruehrstaat-backend/db"
@@ -13,11 +14,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	noxauth "github.com/sevenitynet/octanox/auth"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
-
-const infraSecretHashPrefix = "sha512:"
 
 var authLog = logging.Logger{Package: "auth"}
 
@@ -28,101 +28,120 @@ type TokenPair struct {
 	SessionID    uuid.UUID `json:"-"`
 }
 
-func AuthenticateInfra(c *gin.Context) *entities.InfraToken {
-	clientId := c.GetHeader("X-RST-Client-Id")
-	if clientId == "" {
-		c.JSON(401, gin.H{"error": "Unauthorized"})
-		return nil
+// apiTokenLength is the length of every API token; its first apiTokenPrefixLength characters are
+// stored in clear to find tokens that have no token_sha512 yet.
+const (
+	apiTokenLength       = 64
+	apiTokenPrefixLength = 8
+)
+
+// apiTokens authenticates the X-RST-User-Id and X-RST-Token headers.
+var apiTokens = newAPITokenAuthenticator()
+
+func newAPITokenAuthenticator() *noxauth.APITokenAuthenticator {
+	authenticator, err := noxauth.NewAPITokenAuthenticator(noxauth.APITokenConfig{
+		Store:       apiTokenStore{},
+		UserHeader:  "X-RST-User-Id",
+		TokenHeader: "X-RST-Token",
+		// The store gets the raw token: one without token_sha512 needs it for the bcrypt check.
+		// It hashes the token itself.
+		HashToken: func(raw string) (string, error) { return raw, nil },
+	})
+	if err != nil {
+		panic(err)
 	}
-
-	clientSecret := c.GetHeader("X-RST-Client-Secret")
-	if clientSecret == "" {
-		c.JSON(401, gin.H{"error": "Unauthorized"})
-		return nil
-	}
-
-	infra := &entities.InfraToken{}
-	if res := db.DB.WithContext(c.Request.Context()).Where("id::text = ? OR name = ?", clientId, clientId).First(infra); res.Error != nil {
-		c.JSON(401, gin.H{"error": "Unauthorized"})
-		return nil
-	}
-
-	secretValid := false
-	secretHash := infraSecretHashPrefix + util.HashToken(clientSecret)
-
-	if strings.HasPrefix(infra.Secret, infraSecretHashPrefix) {
-		if infra.Secret == secretHash {
-			secretValid = true
-		}
-	} else {
-		if infra.Secret == clientSecret {
-			secretValid = true
-			infra.Secret = secretHash
-			if err := db.DB.WithContext(c.Request.Context()).Save(infra).Error; err != nil {
-				authLog.Printf("Failed to migrate infra token secret to hash: %v", err)
-			}
-		}
-	}
-
-	if !secretValid {
-		c.JSON(401, gin.H{"error": "Unauthorized"})
-		return nil
-	}
-
-	return infra
+	return authenticator
 }
 
-func AuthenticateApiToken(c *gin.Context) *entities.ApiToken {
-	userid := c.GetHeader("X-RST-User-Id")
-	if userid == "" {
-		c.JSON(401, gin.H{"error": "Unauthorized"})
-		return nil
+// apiTokenPrincipal is what apiTokenStore attaches to the Principal of an API token.
+type apiTokenPrincipal struct {
+	token *entities.ApiToken
+	user  *entities.User
+}
+
+// AuthenticateApiToken authenticates a request by its API token headers. It writes no response:
+// a failure is ErrUnauthorized, or ErrServer when the lookup failed.
+func AuthenticateApiToken(c *gin.Context) (*entities.ApiToken, *entities.User, *errors.RstError) {
+	if _, err := apiTokens.Authenticate(c); err != nil {
+		if stdErrors.Is(err, noxauth.ErrUnauthorized) {
+			return nil, nil, ErrUnauthorized
+		}
+		_ = c.Error(err)
+		return nil, nil, ErrServer
 	}
-
-	token := c.GetHeader("X-RST-Token")
-	if token == "" {
-		c.JSON(401, gin.H{"error": "Unauthorized"})
-		return nil
+	p, ok := noxauth.PrincipalFromContext(c)
+	if !ok {
+		return nil, nil, ErrUnauthorized
 	}
-
-	// token should be 64 chars long
-	if len(token) != 64 {
-		c.JSON(401, gin.H{"error": "Unauthorized"})
-		return nil
+	authenticated, ok := p.Extra.(*apiTokenPrincipal)
+	if !ok {
+		return nil, nil, ErrUnauthorized
 	}
+	addUserToSentry(authenticated.user, c)
+	return authenticated.token, authenticated.user, nil
+}
 
-	// prefix is first 8 chars of token
-	prefix := token[:8]
+type apiTokenStore struct{}
 
-	apiToken := &entities.ApiToken{}
-	if res := db.DB.WithContext(c.Request.Context()).Where("user_id = ? AND prefix = ?", userid, prefix).First(apiToken); res.Error != nil {
-		c.JSON(401, gin.H{"error": "Unauthorized"})
-		return nil
+var _ noxauth.APITokenStore = apiTokenStore{}
+
+// Lookup finds the live API token of the user by its SHA-512. A token without one yet is found
+// by its prefix, checked against its bcrypt hash once and given its SHA-512.
+func (apiTokenStore) Lookup(ctx context.Context, userHint string, rawToken string) (*noxauth.Principal, error) {
+	userID, err := uuid.Parse(userHint)
+	if err != nil || len(rawToken) != apiTokenLength {
+		return nil, nil
 	}
+	tokenHash := util.HashToken(rawToken)
 
-	if err := bcrypt.CompareHashAndPassword([]byte(apiToken.Token), []byte(token)); err != nil {
-		c.JSON(401, gin.H{"error": "Unauthorized"})
-		return nil
+	token := &entities.ApiToken{}
+	err = db.DB.WithContext(ctx).Where("user_id = ? AND token_sha512 = ?", userID, tokenHash).First(token).Error
+	if stdErrors.Is(err, gorm.ErrRecordNotFound) {
+		token, err = verifyLegacyAPIToken(ctx, userID, rawToken, tokenHash)
 	}
-
-	// check if token is revoked
-	if checkTokenExpired(apiToken) {
-		c.JSON(401, gin.H{"error": "Unauthorized"})
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("load api token: %w", err)
+	}
+	if token == nil || token.IsRevoked || !token.ExpiresAt.After(time.Now()) {
+		return nil, nil
 	}
 
 	user := &entities.User{}
-	if res := db.DB.WithContext(c.Request.Context()).Where("id = ?", apiToken.UserID).First(user); res.Error != nil {
-		c.JSON(401, gin.H{"error": "Unauthorized"})
-		return nil
+	if err := db.DB.WithContext(ctx).Where("id = ?", userID).First(user).Error; err != nil {
+		if stdErrors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("load api token user: %w", err)
 	}
-	if err := CheckUserLoginAllowance(user); err != nil {
-		_ = RevokeApiTokensForUser(c.Request.Context(), db.DB, apiToken.UserID)
-		c.JSON(401, gin.H{"error": "Unauthorized"})
-		return nil
+	if CheckUserLoginAllowance(user) != nil {
+		if err := RevokeApiTokensForUser(ctx, db.DB, userID); err != nil {
+			return nil, fmt.Errorf("revoke api tokens of blocked user: %w", err)
+		}
+		return nil, nil
 	}
+	return &noxauth.Principal{Subject: user.ID.String(), Extra: &apiTokenPrincipal{token: token, user: user}}, nil
+}
 
-	return apiToken
+// verifyLegacyAPIToken finds a token issued before token_sha512 by its prefix and checks it
+// against its bcrypt hash. On a match it stores tokenHash, so the token is found by it from then
+// on and never checked against bcrypt again. nil when no such token matches.
+func verifyLegacyAPIToken(ctx context.Context, userID uuid.UUID, rawToken string, tokenHash string) (*entities.ApiToken, error) {
+	token := &entities.ApiToken{}
+	err := db.DB.WithContext(ctx).Where("user_id = ? AND prefix = ? AND token_sha512 IS NULL", userID, rawToken[:apiTokenPrefixLength]).First(token).Error
+	if stdErrors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if bcrypt.CompareHashAndPassword([]byte(token.Token), []byte(rawToken)) != nil {
+		return nil, nil
+	}
+	if err := db.DB.WithContext(ctx).Model(&entities.ApiToken{}).Where("id = ? AND token_sha512 IS NULL", token.ID).Update("token_sha512", tokenHash).Error; err != nil {
+		// The token is valid; the next request tries again.
+		authLog.Printf("store api token sha512: %v", err)
+	}
+	return token, nil
 }
 
 func RevokeApiTokensForUser(ctx context.Context, dbConn *gorm.DB, userID uuid.UUID) error {
@@ -131,54 +150,4 @@ func RevokeApiTokensForUser(ctx context.Context, dbConn *gorm.DB, userID uuid.UU
 	}
 
 	return dbConn.WithContext(ctx).Model(&entities.ApiToken{}).Where("user_id = ?", userID).Update("is_revoked", true).Error
-}
-
-func HashInfraSecret(plaintext string) string {
-	return infraSecretHashPrefix + util.HashToken(plaintext)
-}
-
-func checkTokenExpired(token *entities.ApiToken) bool {
-	if token.IsRevoked {
-		return true
-	}
-	if token.ExpiresAt.Before(time.Now()) {
-		token.IsRevoked = true
-	}
-
-	if res := db.DB.Save(token); res.Error != nil {
-		return true
-	}
-
-	return token.IsRevoked
-}
-
-func RegisterAPIToken(user *entities.User) (*entities.ApiToken, string, *errors.RstError) {
-	// generate 64 char token
-	tokenClear, err := util.GenerateRandomString(64)
-	if err != nil {
-		return nil, "", errors.NewFromError(err)
-	}
-
-	hashed, err := bcrypt.GenerateFromPassword([]byte(tokenClear), bcrypt.DefaultCost)
-	if err != nil {
-		return nil, "", errors.NewFromError(err)
-	}
-
-	apiToken := &entities.ApiToken{
-		UserID:             user.ID,
-		Token:              string(hashed),
-		Prefix:             tokenClear[:8],
-		ExpiresAt:          time.Now().AddDate(1, 0, 0),
-		IsRevoked:          false,
-		HasFullWriteAccess: false,
-		HasFullReadAccess:  false,
-		HasReadAccessTo:    []uuid.UUID{},
-		HasWriteAccessTo:   []uuid.UUID{},
-	}
-
-	if res := db.DB.Create(apiToken); res.Error != nil {
-		return nil, "", errors.NewDBErrorFromError(res.Error)
-	}
-
-	return apiToken, tokenClear, nil
 }

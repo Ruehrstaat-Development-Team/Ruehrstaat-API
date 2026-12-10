@@ -41,6 +41,9 @@ type session struct {
 
 func newWorld(t *testing.T) *world {
 	owner := authtest.Setup(t)
+	if err := auth.InitializeSessions(nil); err != nil {
+		t.Fatal(err)
+	}
 	for _, statement := range []string{
 		"ALTER TABLE users ADD COLUMN is_editor BOOLEAN NOT NULL DEFAULT false",
 		"ALTER TABLE users ADD COLUMN squadron_rank TEXT NOT NULL DEFAULT 'none'",

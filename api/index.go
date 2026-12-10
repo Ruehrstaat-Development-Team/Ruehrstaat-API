@@ -10,12 +10,15 @@ import (
 	"ruehrstaat-backend/api/moria"
 	"ruehrstaat-backend/api/public"
 	"ruehrstaat-backend/api/users"
+	authpkg "ruehrstaat-backend/auth"
 
 	"github.com/gin-gonic/gin"
 )
 
 func RegisterRoutes(router *gin.RouterGroup) {
 	api := router.Group("/v1")
+	// Writes carrying the refresh cookie must come from the website; every request gets its access token's session.
+	api.Use(authpkg.OriginGuard(), authpkg.Middleware)
 
 	api.GET("/health", healthCheck)
 

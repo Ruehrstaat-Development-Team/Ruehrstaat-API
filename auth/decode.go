@@ -12,31 +12,17 @@ import (
 type decodedToken struct {
 	Subject   uuid.UUID
 	ExpiresAt int64
-	JTI       string
-	SID       uuid.UUID
 }
 
+// decodeToken verifies the purpose tokens (activation, password reset, email change).
 func decodeToken(secret string, tokenString string, expectedAudience string) (*decodedToken, *errors.RstError) {
-	return decodeTokenInternal(secret, tokenString, expectedAudience, false)
-}
-
-func decodeTokenIgnoreExpiration(secret string, tokenString string, expectedAudience string) (*decodedToken, *errors.RstError) {
-	return decodeTokenInternal(secret, tokenString, expectedAudience, true)
-}
-
-func decodeTokenInternal(secret string, tokenString string, expectedAudience string, ignoreExpiration bool) (*decodedToken, *errors.RstError) {
-	parserOpts := []jwt.ParserOption{}
-	if ignoreExpiration {
-		parserOpts = append(parserOpts, jwt.WithoutClaimsValidation())
-	}
-
 	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, stdErrors.New(ErrInvalidSigningMethod.String())
 		}
 
 		return []byte(secret), nil
-	}, parserOpts...)
+	})
 
 	if err != nil {
 		if stdErrors.Is(err, jwt.ErrTokenInvalidAudience) {
@@ -48,7 +34,7 @@ func decodeTokenInternal(secret string, tokenString string, expectedAudience str
 		return nil, errors.NewFromError(err)
 	}
 
-	if claims, ok := token.Claims.(jwt.MapClaims); ok && (token.Valid || ignoreExpiration) {
+	if claims, ok := token.Claims.(jwt.MapClaims); ok && token.Valid {
 		if expectedAudience != "" {
 			aud, err := claims.GetAudience()
 			if err != nil || !audienceContains(aud, expectedAudience) {
@@ -71,35 +57,9 @@ func decodeTokenInternal(secret string, tokenString string, expectedAudience str
 			return nil, ErrInvalidToken
 		}
 
-		var sid uuid.UUID
-		if sidVal, hasSid := claims["sid"]; hasSid {
-			sidStr, ok := sidVal.(string)
-			if !ok {
-				return nil, ErrInvalidToken
-			}
-			if sidStr != "" {
-				parsed, parseErr := uuid.Parse(sidStr)
-				if parseErr != nil {
-					return nil, ErrInvalidToken
-				}
-				sid = parsed
-			}
-		}
-
-		jti := ""
-		if jtiVal, hasJti := claims["jti"]; hasJti {
-			s, ok := jtiVal.(string)
-			if !ok {
-				return nil, ErrInvalidToken
-			}
-			jti = s
-		}
-
 		return &decodedToken{
 			Subject:   subject,
 			ExpiresAt: expirationClaim.Unix(),
-			JTI:       jti,
-			SID:       sid,
 		}, nil
 	} else {
 		return nil, ErrInvalidToken

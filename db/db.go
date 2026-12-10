@@ -61,12 +61,10 @@ func Initialize() error {
 	} else {
 		log.Println("Running database migration")
 		err = db.WithContext(startupCtx).AutoMigrate(
-			&entities.InfraToken{},
 			&entities.User{},
 			&entities.RefreshToken{},
 			&entities.Fido2Login{},
 			&entities.ApiToken{},
-			&entities.AccessTokenJTI{},
 			&entities.Carrier{},
 			&entities.MediaAsset{},
 			&entities.InfoDocument{},

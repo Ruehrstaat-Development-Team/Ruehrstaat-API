@@ -3,28 +3,15 @@ package auth
 import (
 	"ruehrstaat-backend/api/dtoerr"
 	"ruehrstaat-backend/auth"
-	"ruehrstaat-backend/db"
-	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
 
 	"github.com/gin-gonic/gin"
 )
 
 func requestPassiveLoginToken(c *gin.Context) {
-	client := auth.PassiveLoginClient{}
-	if c.Query("client") == auth.PassiveLoginClientDesktop {
-		client.Type = auth.PassiveLoginClientDesktop
-		client.DeviceName = auth.NormalizeDesktopDeviceName(c.Query("device"))
-	}
-
-	token, sessionId, err := auth.RequestPassiveLoginTokenForClient(c.Request.Context(), c.ClientIP(), client)
+	token, sessionId, err := auth.StartPassiveLogin(c, c.Query("client") == "desktop", c.Query("device"))
 	if err != nil {
-		c.Error(err.Error())
-		if err == auth.ErrPassiveLoginRequestRateLimited {
-			errors.ReturnWithError(c, err)
-			return
-		}
-		errors.ReturnWithError(c, auth.ErrPassiveLoginTokenRequestFailed)
+		errors.ReturnWithError(c, err)
 		return
 	}
 
@@ -37,7 +24,7 @@ type VerifyPassiveLoginTokenDTO struct {
 
 func verifyPassiveLoginToken(c *gin.Context) {
 	// Approving hands out a long-lived credential, so it needs a recent sign-in.
-	user, _, err := auth.RequireFreshBrowserSession(c)
+	user, session, err := auth.RequireFreshBrowserSession(c)
 	if err != nil {
 		errors.ReturnWithError(c, err)
 		return
@@ -49,16 +36,8 @@ func verifyPassiveLoginToken(c *gin.Context) {
 		return
 	}
 
-	token := verifyDTO.Token
-
-	err = auth.VerifyPassiveLoginToken(c.Request.Context(), token, user)
-	if err != nil {
-		c.Error(err.Error())
-		if err == auth.ErrPassiveLoginRateLimited || err == auth.ErrInvalidToken {
-			errors.ReturnWithError(c, err)
-			return
-		}
-		errors.ReturnWithError(c, auth.ErrPassiveLoginTokenValidationFailed)
+	if err := auth.ApprovePassiveLogin(c, verifyDTO.Token, user, session); err != nil {
+		errors.ReturnWithError(c, err)
 		return
 	}
 
@@ -82,64 +61,18 @@ func completePassiveLogin(c *gin.Context) {
 		return
 	}
 
-	token := dto.Token
-	sessionID := dto.SessionID
-
-	// A desktop app gets its own bearer-only session; only a non-browser client may receive it.
-	client := auth.PassiveLoginClientFor(token)
-	desktop := client.Type == auth.PassiveLoginClientDesktop
-	if desktop && !auth.IsNonBrowserRequest(c.Request) {
-		errors.ReturnWithError(c, auth.ErrDesktopRequestFromBrowser)
-		return
-	}
-
-	userId, err := auth.CompletePassiveLogin(token, sessionID)
+	// A desktop session only reaches the non-browser client that asked for it (the poll is
+	// bound to the kind of client that started the login).
+	pair, desktop, err := auth.PollPassiveLogin(c, dto.SessionID)
 	if err != nil {
-		c.Error(err.Error())
-		if err == auth.ErrPassiveLoginTokenNotYetVerified {
-			errors.ReturnWithError(c, err)
-			return
-		}
-		errors.ReturnWithError(c, auth.ErrPassiveLoginCompletionFailed)
-		return
-	}
-
-	var user entities.User
-	if res := db.DB.Where("id = ?", userId).First(&user); res.Error != nil {
-		c.Error(res.Error)
-		errors.ReturnWithError(c, auth.ErrPassiveLoginCompletionFailed)
-		return
-	}
-
-	if err := auth.CheckUserLoginAllowance(&user); err != nil {
-		c.Error(err.Error())
-		if err == auth.ErrUserBanned {
-			errors.ReturnWithError(c, auth.ErrUserBanned)
-		} else if err == auth.ErrUserNotActivated {
-			errors.ReturnWithError(c, auth.ErrUserNotActivated)
-		} else {
-			errors.ReturnWithError(c, auth.ErrPassiveLoginCompletionFailed)
-		}
+		errors.ReturnWithError(c, err)
 		return
 	}
 
 	if desktop {
-		pair, err := auth.CreateDesktopSessionForUser(c, &user, client.DeviceName)
-		if err != nil {
-			c.Error(err.Error())
-			errors.ReturnWithError(c, auth.ErrPassiveLoginCompletionFailed)
-			return
-		}
 		writeDesktopTokenResponse(c, pair)
 		return
 	}
 
-	jwttoken, err := auth.CreateTokenPairForUser(c, &user)
-	if err != nil {
-		c.Error(err.Error())
-		errors.ReturnWithError(c, auth.ErrPassiveLoginCompletionFailed)
-		return
-	}
-
-	writeSessionTokenResponse(c, jwttoken)
+	writeSessionTokenResponse(c, pair)
 }

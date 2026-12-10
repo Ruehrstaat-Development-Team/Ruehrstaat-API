@@ -1,6 +1,9 @@
 package auth
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestValidatePasswordStrength(t *testing.T) {
 	tests := []struct {
@@ -15,6 +18,7 @@ func TestValidatePasswordStrength(t *testing.T) {
 		{name: "missing special", password: "NoSpecial12", wantErr: true},
 		{name: "valid exact minimum", password: "Abcdef1!xy", wantErr: false},
 		{name: "valid long password", password: "StrongPassword1!", wantErr: false},
+		{name: "longer than argon2id takes", password: "Aa1!" + strings.Repeat("x", 1021), wantErr: true},
 	}
 
 	for _, tt := range tests {

@@ -28,7 +28,6 @@ func TestDecodeTokenHandlesStructuredAudienceClaim(t *testing.T) {
 func TestDecodeTokenRejectsMalformedClaimTypes(t *testing.T) {
 	secret := "1234567890abcdef1234567890abcdef"
 	validSub := uuid.New().String()
-	validSID := uuid.New().String()
 
 	tests := []struct {
 		name   string
@@ -36,9 +35,6 @@ func TestDecodeTokenRejectsMalformedClaimTypes(t *testing.T) {
 	}{
 		{name: "subject not string", claims: jwt.MapClaims{"aud": "ruehrstaat.org", "sub": 123, "exp": time.Now().Add(time.Hour).Unix()}},
 		{name: "expiration not numeric", claims: jwt.MapClaims{"aud": "ruehrstaat.org", "sub": validSub, "exp": "later"}},
-		{name: "sid not string", claims: jwt.MapClaims{"aud": "ruehrstaat.org", "sub": validSub, "exp": time.Now().Add(time.Hour).Unix(), "sid": 123}},
-		{name: "sid invalid uuid", claims: jwt.MapClaims{"aud": "ruehrstaat.org", "sub": validSub, "exp": time.Now().Add(time.Hour).Unix(), "sid": "not-a-uuid"}},
-		{name: "jti not string", claims: jwt.MapClaims{"aud": "ruehrstaat.org", "sub": validSub, "exp": time.Now().Add(time.Hour).Unix(), "sid": validSID, "jti": 123}},
 	}
 
 	for _, tt := range tests {

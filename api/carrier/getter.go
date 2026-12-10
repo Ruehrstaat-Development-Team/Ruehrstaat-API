@@ -56,7 +56,7 @@ func getAllCarriers(c *gin.Context) {
 		// if token is not nil, get append carriers where id is in token.HadReadAccessTo
 		if token != nil {
 			addtionalCarriers := []entities.Carrier{}
-			if res := db.DB.Where("id IN (?)", token.HasReadAccessTo).Preload("Owner").Order("name ASC").Find(&addtionalCarriers); res.Error != nil {
+			if res := db.DB.Where("id IN (?)", []string(token.HasReadAccessTo)).Preload("Owner").Order("name ASC").Find(&addtionalCarriers); res.Error != nil {
 				c.Error(res.Error)
 				errors.ReturnWithError(c, carrier.ErrInternalServerError)
 				return
@@ -95,7 +95,8 @@ func getCarrier(c *gin.Context) {
 	}
 
 	if !user.IsAdmin && (token == nil || !token.HasFullReadAccess) {
-		if *cr.OwnerID != user.ID && !token.HasReadAccessToCarrier(cr.ID) {
+		// An unowned carrier belongs to nobody, so only the token's own carrier access counts.
+		if (cr.OwnerID == nil || *cr.OwnerID != user.ID) && !token.HasReadAccessToCarrier(cr.ID) {
 			errors.ReturnWithError(c, carrier.ErrForbidden)
 			return
 		}

@@ -43,39 +43,8 @@ func ParseRequiredAESKey(envName string) ([]byte, error) {
 	return parsed, nil
 }
 
-func FidoEncryptionEnabled() bool {
-	key := ParseOptionalAESKey("FIDO_ENC_KEY")
-	return len(key) == 16 || len(key) == 24 || len(key) == 32
-}
-
 func FidoIsEncrypted(s string) bool {
 	return len(s) >= len(fidoEncPrefix) && s[:len(fidoEncPrefix)] == fidoEncPrefix
-}
-
-func FidoEncryptString(plain string) (string, error) {
-	fidoEncKey, err := ParseRequiredAESKey("FIDO_ENC_KEY")
-	if err != nil {
-		return "", err
-	}
-
-	block, err := aes.NewCipher(fidoEncKey)
-	if err != nil {
-		return "", err
-	}
-
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-
-	nonce := make([]byte, aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
-	}
-
-	ciphertext := aead.Seal(nil, nonce, []byte(plain), nil)
-	buf := append(nonce, ciphertext...)
-	return fidoEncPrefix + base64.StdEncoding.EncodeToString(buf), nil
 }
 
 func FidoDecryptString(stored string) (string, error) {
@@ -120,18 +89,6 @@ func FidoDecryptString(stored string) (string, error) {
 
 func GenerateRandomString(n int) (string, error) {
 	const letters = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-"
-	return generateRandomStringFromCharset(n, letters)
-}
-
-func GenerateReadableRandomString(n int) (string, error) {
-	// Excludes characters like 0, O, l, I, 1, etc.
-	const letters = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-	return generateRandomStringFromCharset(n, letters)
-}
-
-// Generate randoim number string
-func GenerateRandomNumberString(n int) (string, error) {
-	const letters = "0123456789"
 	return generateRandomStringFromCharset(n, letters)
 }
 

@@ -19,6 +19,10 @@ func TestNormalizeFrontendRedirectTarget(t *testing.T) {
 		{name: "protocol relative rejected", redirectTo: "//attacker.example/steal", wantErr: true},
 		{name: "missing redirect rejected", redirectTo: "", wantErr: true},
 		{name: "missing redirect defaults when allowed", redirectTo: "", allowEmpty: true, want: "https://frontend.ruehrstaat.org/app"},
+		{name: "relative dot-dot out of the base path rejected", redirectTo: "../../welcome", wantErr: true},
+		{name: "absolute dot-dot out of the base path rejected", redirectTo: "https://frontend.ruehrstaat.org/app/../welcome", wantErr: true},
+		{name: "encoded dot-dot rejected", redirectTo: "/de/%2e%2e/%2e%2e/welcome", wantErr: true},
+		{name: "backslash rejected", redirectTo: `https://frontend.ruehrstaat.org/app/\attacker.example`, wantErr: true},
 	}
 
 	for _, tt := range tests {

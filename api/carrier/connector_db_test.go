@@ -7,14 +7,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"ruehrstaat-backend/auth"
 	"ruehrstaat-backend/auth/authtest"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
+	"ruehrstaat-backend/util"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // connectorTest signs a desktop app in for another user's carrier and sends connector writes
@@ -24,12 +27,16 @@ type connectorTest struct {
 	router *gin.Engine
 	bearer string
 	id     uuid.UUID
+	user   *entities.User
 	// The same user signed in on the website.
 	web, refresh string
 }
 
 func newConnectorTest(t *testing.T) *connectorTest {
 	user := authtest.Setup(t)
+	if err := auth.InitializeSessions(nil); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.DB.Exec(`CREATE TABLE carriers (
 		id TEXT PRIMARY KEY, created_at DATETIME, updated_at DATETIME, deleted_at DATETIME,
 		market_id TEXT NOT NULL, name TEXT NOT NULL, callsign TEXT NOT NULL,
@@ -71,7 +78,7 @@ func newConnectorTest(t *testing.T) *connectorTest {
 	}
 	router := gin.New()
 	RegisterRoutes(router.Group("/v1"))
-	return &connectorTest{t: t, router: router, bearer: pair.IdenityToken, id: id, web: web.IdenityToken, refresh: web.RefreshToken}
+	return &connectorTest{t: t, router: router, bearer: pair.IdenityToken, id: id, user: user, web: web.IdenityToken, refresh: web.RefreshToken}
 }
 
 func (ct *connectorTest) put(path, body string) map[string]any {
@@ -197,5 +204,123 @@ func TestConnectorAnswersUnknownCarriers(t *testing.T) {
 	ct.router.ServeHTTP(w, req)
 	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), `"C2001"`) {
 		t.Fatalf("unknown carrier = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestCarrierOverrideKeepsOwnerForNonAdmins(t *testing.T) {
+	ct := newConnectorTest(t)
+	ct.exec("UPDATE carriers SET owner_id = '" + ct.user.ID.String() + "'")
+
+	for name, owner := range map[string]string{
+		"clear":    "",
+		"reassign": `"ownerId":"` + uuid.NewString() + `",`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ct.request(http.MethodPut, "/v1/carrier/"+ct.id.String(), `{`+owner+`"marketId":"3706017536","name":"RST Vanguard","callsign":"J9L-T5W",
+				"currentLocation":"Sol","dockingAccess":"all","category":"other"}`)
+			if cr := ct.load(); cr.OwnerID == nil || *cr.OwnerID != ct.user.ID {
+				t.Fatalf("owner = %v, want %v", cr.OwnerID, ct.user.ID)
+			}
+		})
+	}
+}
+
+// API tokens issued before token_sha512 are checked against bcrypt once and found by their
+// SHA-512 from then on; dead tokens get one 401 body.
+func TestAPITokenAuthentication(t *testing.T) {
+	ct := newConnectorTest(t)
+	ct.exec(`CREATE TABLE api_tokens (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, is_revoked BOOLEAN NOT NULL DEFAULT false,
+		expires_at DATETIME NOT NULL, prefix TEXT NOT NULL DEFAULT '', token TEXT NOT NULL DEFAULT '', token_sha512 TEXT,
+		has_full_read_access BOOLEAN NOT NULL DEFAULT false, has_full_write_access BOOLEAN NOT NULL DEFAULT false,
+		has_read_access_to TEXT NOT NULL DEFAULT '{}', has_write_access_to TEXT NOT NULL DEFAULT '{}')`)
+	insert := func(raw string, revoked bool, expiresAt time.Time) uuid.UUID {
+		hash, err := bcrypt.GenerateFromPassword([]byte(raw), bcrypt.MinCost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := uuid.New()
+		if err := db.DB.Exec("INSERT INTO api_tokens (id, user_id, is_revoked, expires_at, prefix, token, has_full_read_access) VALUES (?, ?, ?, ?, ?, ?, true)",
+			id, ct.user.ID, revoked, expiresAt, raw[:8], string(hash)).Error; err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	get := func(raw string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "https://api.example/v1/carrier/"+ct.id.String(), nil)
+		req.Header.Set("X-RST-User-Id", ct.user.ID.String())
+		req.Header.Set("X-RST-Token", raw)
+		ct.router.ServeHTTP(w, req)
+		return w
+	}
+	sha512Of := func(id uuid.UUID) *string {
+		token := &entities.ApiToken{}
+		if err := db.DB.Where("id = ?", id).First(token).Error; err != nil {
+			t.Fatal(err)
+		}
+		return token.TokenSHA512
+	}
+
+	live := strings.Repeat("a", 64)
+	liveID := insert(live, false, time.Now().Add(time.Hour))
+	if w := get(live[:8] + strings.Repeat("b", 56)); w.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong token with the same prefix = %d", w.Code)
+	}
+	if got := sha512Of(liveID); got != nil {
+		t.Fatalf("token_sha512 after a wrong token = %q", *got)
+	}
+	if w := get(live); w.Code != http.StatusOK {
+		t.Fatalf("legacy token = %d %s", w.Code, w.Body.String())
+	}
+	if got := sha512Of(liveID); got == nil || *got != util.HashToken(live) {
+		t.Fatalf("token_sha512 after the bcrypt check = %v", got)
+	}
+	// From now on the bcrypt hash plays no part.
+	ct.exec("UPDATE api_tokens SET token = '' WHERE id = '" + liveID.String() + "'")
+	if w := get(live); w.Code != http.StatusOK {
+		t.Fatalf("token by its sha512 = %d %s", w.Code, w.Body.String())
+	}
+
+	for name, raw := range map[string]string{"revoked": strings.Repeat("c", 64), "expired": strings.Repeat("d", 64)} {
+		insert(raw, name == "revoked", time.Now().Add(map[string]time.Duration{"revoked": time.Hour, "expired": -time.Hour}[name]))
+		for range 2 { // by bcrypt, then by its sha512
+			w := get(raw)
+			var body map[string]any
+			if w.Code != http.StatusUnauthorized || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+				t.Fatalf("%s token = %d %s, want one 401 body", name, w.Code, w.Body.String())
+			}
+		}
+	}
+}
+
+// An API token reads the cargo ledger only of carriers it may read, as on GET /carrier/:id.
+func TestCargoLedgerFollowsAPITokenReadAccess(t *testing.T) {
+	ct := newConnectorTest(t)
+	ct.exec("ALTER TABLE users ADD COLUMN is_squadron_member BOOLEAN NOT NULL DEFAULT false")
+	ct.exec("UPDATE users SET is_squadron_member = true WHERE id = '" + ct.user.ID.String() + "'")
+	ct.exec(`CREATE TABLE api_tokens (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, is_revoked BOOLEAN NOT NULL DEFAULT false,
+		expires_at DATETIME NOT NULL, prefix TEXT NOT NULL DEFAULT '', token TEXT NOT NULL DEFAULT '', token_sha512 TEXT,
+		has_full_read_access BOOLEAN NOT NULL DEFAULT false, has_full_write_access BOOLEAN NOT NULL DEFAULT false,
+		has_read_access_to TEXT NOT NULL DEFAULT '{}', has_write_access_to TEXT NOT NULL DEFAULT '{}')`)
+	cargo := func(readAccessTo string) int {
+		raw := uuid.NewString()[:8] + strings.Repeat("e", 56)
+		if err := db.DB.Exec("INSERT INTO api_tokens (id, user_id, expires_at, prefix, token_sha512, has_read_access_to) VALUES (?, ?, ?, ?, ?, ?)",
+			uuid.New(), ct.user.ID, time.Now().Add(time.Hour), raw[:8], util.HashToken(raw), readAccessTo).Error; err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "https://api.example/v1/carrier/"+ct.id.String()+"/cargo", nil)
+		req.Header.Set("X-RST-User-Id", ct.user.ID.String())
+		req.Header.Set("X-RST-Token", raw)
+		ct.router.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	// The carrier belongs to someone else and the token was not granted it.
+	if code := cargo("{}"); code != http.StatusForbidden {
+		t.Fatalf("cargo of a carrier the token may not read = %d, want 403", code)
+	}
+	if code := cargo("{" + ct.id.String() + "}"); code == http.StatusForbidden || code == http.StatusUnauthorized {
+		t.Fatalf("cargo of a carrier the token may read = %d", code)
 	}
 }

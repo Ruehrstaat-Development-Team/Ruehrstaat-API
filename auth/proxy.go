@@ -1,12 +1,17 @@
 package auth
 
 import (
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	apierrors "ruehrstaat-backend/errors"
+	"slices"
 	"strings"
+
+	"github.com/gin-gonic/gin"
+	noxauth "github.com/sevenitynet/octanox/auth"
 )
 
 func RefreshCookieSameSiteMode(r *http.Request) http.SameSite {
@@ -22,50 +27,20 @@ func RefreshCookieSameSiteMode(r *http.Request) http.SameSite {
 	return http.SameSiteLaxMode
 }
 
-func ValidateCookieAuthRequest(r *http.Request) *apierrors.RstError {
-	return validateTrustedOriginRequest(r, false)
+// OriginGuard refuses state-changing requests that carry the refresh cookie unless their Origin
+// (or, only without one, their Referer) is one of the website's origins.
+func OriginGuard() gin.HandlerFunc {
+	origins := slices.Collect(maps.Keys(AllowedOriginsFromEnv("FRONTEND_URL", "BACKEND_URL", "CORS_ALLOWED_ORIGINS")))
+	return noxauth.OriginGuard(origins, noxauth.OriginGuardOptions{
+		CookieNames: []string{refreshCookieName},
+		// The guard only ever refuses with octanox's ErrForbidden.
+		ErrorWriter: func(c *gin.Context, _ error) { apierrors.MiddlewareAbortWithError(c, ErrForbidden) },
+	})
 }
 
-func ValidateTrustedOriginRequest(r *http.Request) *apierrors.RstError {
-	return validateTrustedOriginRequest(r, true)
-}
-
+// ValidateSessionEstablishingRequest guards the cookie-less sign-in endpoints: a browser must
+// come from a trusted origin, other clients pass.
 func ValidateSessionEstablishingRequest(r *http.Request) *apierrors.RstError {
-	return validateSessionEstablishingRequest(r)
-}
-
-func allowsBearerOnlyNonBrowserRequest(r *http.Request) bool {
-	if r == nil {
-		return false
-	}
-	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization"))), "bearer ") {
-		return false
-	}
-	return !requestCarriesBrowserOriginContext(r) && !requestLooksLikeBrowser(r)
-}
-
-func validateTrustedOriginRequest(r *http.Request, allowRequestsWithoutBrowserOrigin bool) *apierrors.RstError {
-	if allowRequestsWithoutBrowserOrigin && !requestCarriesBrowserOriginContext(r) {
-		return nil
-	}
-
-	allowedOrigins := AllowedOriginsFromEnv("FRONTEND_URL", "BACKEND_URL", "CORS_ALLOWED_ORIGINS")
-	if len(allowedOrigins) == 0 {
-		return ErrForbidden
-	}
-
-	if OriginAllowed(r.Header.Get("Origin"), allowedOrigins) {
-		return nil
-	}
-
-	if OriginAllowed(r.Header.Get("Referer"), allowedOrigins) {
-		return nil
-	}
-
-	return ErrForbidden
-}
-
-func validateSessionEstablishingRequest(r *http.Request) *apierrors.RstError {
 	if !requestCarriesBrowserOriginContext(r) {
 		if requestLooksLikeBrowser(r) {
 			return ErrForbidden
@@ -73,7 +48,15 @@ func validateSessionEstablishingRequest(r *http.Request) *apierrors.RstError {
 		return nil
 	}
 
-	return validateTrustedOriginRequest(r, false)
+	allowedOrigins := AllowedOriginsFromEnv("FRONTEND_URL", "BACKEND_URL", "CORS_ALLOWED_ORIGINS")
+	candidate := r.Header.Get("Origin")
+	if strings.TrimSpace(candidate) == "" {
+		candidate = r.Header.Get("Referer")
+	}
+	if OriginAllowed(candidate, allowedOrigins) {
+		return nil
+	}
+	return ErrForbidden
 }
 
 func requestCarriesBrowserOriginContext(r *http.Request) bool {
