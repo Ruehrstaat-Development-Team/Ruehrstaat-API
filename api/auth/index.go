@@ -6,14 +6,10 @@ import (
 	"os"
 	"ruehrstaat-backend/api/dtoerr"
 	"ruehrstaat-backend/auth"
-	"ruehrstaat-backend/auth/discord"
 	"ruehrstaat-backend/cache"
-	"ruehrstaat-backend/db"
-	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/logging"
 	"ruehrstaat-backend/services/locale"
-	"ruehrstaat-backend/util"
 	"strings"
 	"time"
 
@@ -21,8 +17,11 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 )
 
-const discordLoginBindingCookieName = "discord_login_binding"
 const discordLoginCallbackFallbackPath = "auth/callbacks/discord"
+
+// discordMFACookieName carries a Discord login's pending TOTP step to POST /v1/auth/login/totp,
+// so the step's state never shows up in a URL or to scripts.
+const discordMFACookieName = "discord_mfa"
 
 func setRefreshTokenCookie(c *gin.Context, value string, maxAge int) {
 	c.SetSameSite(auth.RefreshCookieSameSiteMode(c.Request))
@@ -38,33 +37,10 @@ func writeSessionTokenResponse(c *gin.Context, token *auth.TokenPair) {
 	c.JSON(http.StatusOK, token)
 }
 
-func setDiscordLoginBindingCookie(c *gin.Context, value string, maxAge int) {
-	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(discordLoginBindingCookieName, value, maxAge, "/v1/auth/discord", "", auth.RequestUsesSecureTransport(c.Request), true)
-}
-
-func issueDiscordLoginBinding(c *gin.Context) string {
-	binding, err := util.GenerateRandomString(32)
-	if err != nil {
-		panic(err)
-	}
-	setDiscordLoginBindingCookie(c, binding, int((5 * time.Minute).Seconds()))
-	return binding
-}
-
-func clearDiscordLoginBinding(c *gin.Context) {
-	setDiscordLoginBindingCookie(c, "", -1)
-}
-
-func hasDiscordLoginBinding(c *gin.Context, expected string) bool {
-	if expected == "" {
-		return false
-	}
-	current, err := c.Cookie(discordLoginBindingCookieName)
-	if err != nil {
-		return false
-	}
-	return current == expected
+// setDiscordMFACookie lasts as long as the login pipeline's pending challenge (5 minutes).
+func setDiscordMFACookie(c *gin.Context, value string, maxAge int) {
+	c.SetSameSite(auth.RefreshCookieSameSiteMode(c.Request))
+	c.SetCookie(discordMFACookieName, value, maxAge, "/v1/auth/login/totp", "", auth.RequestUsesSecureTransport(c.Request), true)
 }
 
 func isBrowserNavigationRequest(c *gin.Context) bool {
@@ -118,26 +94,19 @@ func discordLoginCallbackFallbackPathForRequest(c *gin.Context) string {
 	return localeHint + "/" + discordLoginCallbackFallbackPath
 }
 
-func redirectDiscordLoginCallbackFailure(c *gin.Context, redirectTo string) bool {
-	target := ""
-	err := auth.ErrInvalidRedirectUrl
-	if redirectTo != "" {
-		target, err = auth.NormalizeFrontendRedirectTarget(redirectTo, false)
+func redirectDiscordLoginCallbackFailure(c *gin.Context) bool {
+	target, err := auth.ResolveFrontendPath(discordLoginCallbackFallbackPathForRequest(c))
+	if err != nil {
+		return false
 	}
-	if redirectTo == "" || err != nil {
-		target, err = auth.ResolveFrontendPath(discordLoginCallbackFallbackPathForRequest(c))
-		if err != nil {
-			return false
-		}
-	}
-
-	clearDiscordLoginBinding(c)
 	c.Redirect(http.StatusTemporaryRedirect, auth.AppendRedirectQuery(target, map[string]string{"success": "false"}))
 	return true
 }
 
-func handleDiscordLoginCallbackFailure(c *gin.Context, redirectTo string, rstErr *errors.RstError) {
-	if isBrowserNavigationRequest(c) && redirectDiscordLoginCallbackFailure(c, redirectTo) {
+// handleDiscordLoginCallbackFailure answers a callback that is not one of this browser's logins,
+// so there is no redirect target of its own.
+func handleDiscordLoginCallbackFailure(c *gin.Context, rstErr *errors.RstError) {
+	if isBrowserNavigationRequest(c) && redirectDiscordLoginCallbackFailure(c) {
 		return
 	}
 	errors.ReturnWithError(c, rstErr)
@@ -272,11 +241,25 @@ func loginTotp(c *gin.Context) {
 		return
 	}
 
-	token, err := auth.CompleteLoginWithOTP(c, dto.State, dto.Code)
+	// A Discord login's step comes in its cookie instead, which is never echoed back.
+	state, fromCookie := dto.State, false
+	if state == "" {
+		state, _ = c.Cookie(discordMFACookieName)
+		fromCookie = true
+	}
+	if state == "" {
+		errors.ReturnWithError(c, dtoerr.InvalidDTO)
+		return
+	}
+
+	token, err := auth.CompleteLoginWithOTP(c, state, dto.Code)
 	if err == auth.ErrUserOtpWrong {
 		// The login waits for the next code under the same state.
 		writeOtpStateError(c, err, dto.State)
 		return
+	}
+	if fromCookie {
+		setDiscordMFACookie(c, "", -1)
 	}
 
 	if err == auth.ErrInvalidCredentials {
@@ -390,100 +373,39 @@ func beginDiscordLogin(c *gin.Context) {
 		return
 	}
 
-	codeVerifier, err := discord.GenerateCodeVerifier()
+	url, err := auth.BeginDiscordLogin(c, redirectTo)
 	if err != nil {
-		c.Error(err)
-		panic(err)
+		errors.ReturnWithError(c, err)
+		return
 	}
-
-	payload := struct {
-		RedirectTo     string `json:"redirect_to"`
-		CodeVerifier   string `json:"code_verifier"`
-		BrowserBinding string `json:"browser_binding"`
-	}{redirectTo, codeVerifier, issueDiscordLoginBinding(c)}
-
-	state := cache.BeginState("user_discord_login", payload, time.Minute*5)
-	url := discord.GetOAuthUrl(discord.LoginConf, state, codeVerifier)
 
 	c.JSON(200, gin.H{"url": url})
 }
 
+// discordLoginCallback sends the browser back to the login's redirect target with success=true
+// and a session, success=mfa and the discord_mfa cookie for POST /auth/login/totp (accounts with
+// TOTP), or success=false.
 func discordLoginCallback(c *gin.Context) {
-	state := c.Query("state")
-	if state == "" {
-		handleDiscordLoginCallbackFailure(c, "", auth.ErrStateIsMissing)
+	if c.Query("state") == "" {
+		handleDiscordLoginCallbackFailure(c, auth.ErrStateIsMissing)
 		return
 	}
 
-	payload := struct {
-		RedirectTo     string `json:"redirect_to"`
-		CodeVerifier   string `json:"code_verifier"`
-		BrowserBinding string `json:"browser_binding"`
-	}{}
-
-	if !cache.GetState("user_discord_login", state, &payload) {
-		handleDiscordLoginCallbackFailure(c, "", auth.ErrInvalidState)
+	result, err := auth.CompleteDiscordLogin(c)
+	if result == nil {
+		handleDiscordLoginCallbackFailure(c, err)
 		return
 	}
 
-	redirectTo, redirectErr := auth.NormalizeFrontendRedirectTarget(payload.RedirectTo, false)
-	if redirectErr != nil {
-		if isBrowserNavigationRequest(c) && redirectDiscordLoginCallbackFailure(c, "") {
-			return
-		}
-		errors.ReturnWithError(c, redirectErr)
-		return
+	success := "false"
+	if err == nil && result.MFAState != "" {
+		setDiscordMFACookie(c, result.MFAState, int((5 * time.Minute).Seconds()))
+		success = "mfa"
+	} else if err == nil {
+		setRefreshTokenCookie(c, result.Tokens.RefreshToken, 60*60*24*30)
+		success = "true"
 	}
-
-	code := c.Query("code")
-	if code == "" {
-		handleDiscordLoginCallbackFailure(c, redirectTo, auth.ErrCodeIsMissing)
-		return
-	}
-
-	if !hasDiscordLoginBinding(c, payload.BrowserBinding) {
-		handleDiscordLoginCallbackFailure(c, redirectTo, auth.ErrInvalidState)
-		return
-	}
-
-	consumedPayload := struct {
-		RedirectTo     string `json:"redirect_to"`
-		CodeVerifier   string `json:"code_verifier"`
-		BrowserBinding string `json:"browser_binding"`
-	}{}
-	if !cache.EndState("user_discord_login", state, &consumedPayload) {
-		handleDiscordLoginCallbackFailure(c, redirectTo, auth.ErrInvalidState)
-		return
-	}
-
-	ok, discordUser := discord.RetrieveOAuthUser(discord.LoginConf, state, code, consumedPayload.CodeVerifier)
-	if !ok {
-		clearDiscordLoginBinding(c)
-		c.Redirect(http.StatusTemporaryRedirect, auth.AppendRedirectQuery(redirectTo, map[string]string{"success": "false"}))
-		return
-	}
-
-	user := &entities.User{}
-	if res := db.DB.Where("discord_id = ?", discordUser.ID).First(user); res.Error != nil {
-		c.Redirect(http.StatusTemporaryRedirect, auth.AppendRedirectQuery(redirectTo, map[string]string{"success": "false"}))
-		return
-	}
-
-	if err := auth.CheckUserLoginAllowance(user); err != nil {
-		c.Redirect(http.StatusTemporaryRedirect, auth.AppendRedirectQuery(redirectTo, map[string]string{"success": "false"}))
-		return
-	}
-
-	token, err := auth.CreateTokenPairForUser(c, user)
-	if err != nil {
-		clearDiscordLoginBinding(c)
-		c.Redirect(http.StatusTemporaryRedirect, auth.AppendRedirectQuery(redirectTo, map[string]string{"success": "false"}))
-		return
-	}
-
-	clearDiscordLoginBinding(c)
-	setRefreshTokenCookie(c, token.RefreshToken, 60*60*24*30)
-	c.Redirect(http.StatusTemporaryRedirect, auth.AppendRedirectQuery(redirectTo, map[string]string{"success": "true"}))
+	c.Redirect(http.StatusTemporaryRedirect, auth.AppendRedirectQuery(result.RedirectTo, map[string]string{"success": success}))
 }
 
 func beginLoginFido2(c *gin.Context) {

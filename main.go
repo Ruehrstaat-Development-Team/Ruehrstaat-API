@@ -11,7 +11,6 @@ import (
 	"os"
 	"ruehrstaat-backend/api"
 	"ruehrstaat-backend/auth"
-	"ruehrstaat-backend/auth/discord"
 	"ruehrstaat-backend/auth/nox"
 	"ruehrstaat-backend/cache"
 	"ruehrstaat-backend/constants"
@@ -109,7 +108,6 @@ func setup() (*octanox.Instance, error) {
 	log.Println("Startup phase complete: sentry")
 
 	log.Println("Startup phase: auth providers")
-	discord.Initialize()
 	auth.InitializeWebauthn()
 	if err := auth.InitializeSessions(nox.Audit); err != nil {
 		return nil, fmt.Errorf("startup phase auth providers: %w", err)
@@ -139,6 +137,10 @@ func setup() (*octanox.Instance, error) {
 	}
 
 	if err := runStartupPhase("credentials", initializeCredentials); err != nil {
+		return nil, err
+	}
+
+	if err := runStartupPhase("discord", func() error { return auth.InitializeDiscord(nox.NewStateStore(cache.Redis)) }); err != nil {
 		return nil, err
 	}
 

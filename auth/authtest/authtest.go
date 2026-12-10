@@ -59,7 +59,7 @@ func Setup(t *testing.T) *entities.User {
 	db.DB = database
 
 	for _, statement := range []string{
-		"CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL DEFAULT '', password TEXT NOT NULL DEFAULT '', cmdr_name TEXT, is_activated BOOLEAN NOT NULL, is_banned BOOLEAN NOT NULL, is_admin BOOLEAN NOT NULL DEFAULT false, otp_active BOOLEAN NOT NULL DEFAULT false, otp_verified BOOLEAN NOT NULL DEFAULT false, otp_secret TEXT, otp_backup_codes TEXT NOT NULL DEFAULT '{}', created_at DATETIME, updated_at DATETIME, deleted_at DATETIME)",
+		"CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL DEFAULT '', password TEXT NOT NULL DEFAULT '', cmdr_name TEXT, is_activated BOOLEAN NOT NULL, is_banned BOOLEAN NOT NULL, is_admin BOOLEAN NOT NULL DEFAULT false, otp_active BOOLEAN NOT NULL DEFAULT false, otp_verified BOOLEAN NOT NULL DEFAULT false, otp_secret TEXT, otp_backup_codes TEXT NOT NULL DEFAULT '{}', discord_id TEXT UNIQUE, discord_name TEXT, created_at DATETIME, updated_at DATETIME, deleted_at DATETIME)",
 		"CREATE TABLE refresh_tokens (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, token TEXT NOT NULL DEFAULT '', token_hash TEXT, is_revoked BOOLEAN NOT NULL DEFAULT false, created_at DATETIME, updated_at DATETIME, last_used_at DATETIME, expires_at DATETIME NOT NULL, auth_time DATETIME, client_ip TEXT, user_agent TEXT, device_name TEXT, country TEXT, region TEXT, city TEXT, session_type TEXT NOT NULL DEFAULT 'browser', amr TEXT, previous_token_hash TEXT)",
 		"CREATE TABLE consumed_refresh_tokens (token_hash TEXT PRIMARY KEY, session_id TEXT NOT NULL, consumed_at DATETIME NOT NULL, expires_at DATETIME NOT NULL)",
 	} {

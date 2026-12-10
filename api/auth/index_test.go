@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	authpkg "ruehrstaat-backend/auth"
+	"ruehrstaat-backend/auth/authtest"
 	"ruehrstaat-backend/auth/nox"
 	"ruehrstaat-backend/cache"
 	"ruehrstaat-backend/db"
@@ -389,35 +391,6 @@ func TestDiscordLoginCallbackRedirectsBrowserFailuresToFrontend(t *testing.T) {
 	}
 }
 
-func TestDiscordLoginCallbackFallsBackToCallbackPageOnInvalidStoredRedirect(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	t.Setenv("FRONTEND_URL", "https://frontend.ruehrstaat.org/app")
-
-	setupAuthHandlerTestRedis(t)
-
-	cache.BeginSpecificState("user_discord_login", "state-123", map[string]string{
-		"redirect_to":     "https://evil.example/callback",
-		"code_verifier":   "verifier",
-		"browser_binding": "expected-binding",
-	}, 0)
-
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/v1/auth/discord/callback?state=state-123&code=oauth-code", nil)
-	c.Request.Header.Set("Accept", "text/html,application/xhtml+xml")
-	c.Request.AddCookie(&http.Cookie{Name: discordLoginBindingCookieName, Value: "expected-binding"})
-
-	discordLoginCallback(c)
-
-	if w.Code != http.StatusTemporaryRedirect {
-		t.Fatalf("status = %d, want %d", w.Code, http.StatusTemporaryRedirect)
-	}
-	location := w.Header().Get("Location")
-	if location != "https://frontend.ruehrstaat.org/app/auth/callbacks/discord?success=false" {
-		t.Fatalf("Location = %q, want %q", location, "https://frontend.ruehrstaat.org/app/auth/callbacks/discord?success=false")
-	}
-}
-
 func TestDiscordLoginCallbackUsesLocaleAwareFallbackOnMissingState(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Setenv("FRONTEND_URL", "https://frontend.ruehrstaat.org/app")
@@ -436,38 +409,6 @@ func TestDiscordLoginCallbackUsesLocaleAwareFallbackOnMissingState(t *testing.T)
 	location := w.Header().Get("Location")
 	if location != "https://frontend.ruehrstaat.org/app/de/auth/callbacks/discord?success=false" {
 		t.Fatalf("Location = %q, want %q", location, "https://frontend.ruehrstaat.org/app/de/auth/callbacks/discord?success=false")
-	}
-}
-
-func TestDiscordLoginCallbackRejectsMismatchedBrowserBindingWithoutConsumingState(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	t.Setenv("FRONTEND_URL", "https://frontend.ruehrstaat.org/app")
-
-	setupAuthHandlerTestRedis(t)
-
-	cache.BeginSpecificState("user_discord_login", "state-123", map[string]string{
-		"redirect_to":     "https://frontend.ruehrstaat.org/app/welcome",
-		"code_verifier":   "verifier",
-		"browser_binding": "expected-binding",
-	}, 0)
-
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/v1/auth/discord/callback?state=state-123&code=oauth-code", nil)
-	c.Request.Header.Set("Accept", "text/html,application/xhtml+xml")
-	c.Request.AddCookie(&http.Cookie{Name: discordLoginBindingCookieName, Value: "wrong-binding"})
-
-	discordLoginCallback(c)
-
-	if w.Code != http.StatusTemporaryRedirect {
-		t.Fatalf("status = %d, want %d", w.Code, http.StatusTemporaryRedirect)
-	}
-	location := w.Header().Get("Location")
-	if location != "https://frontend.ruehrstaat.org/app/welcome?success=false" {
-		t.Fatalf("Location = %q, want %q", location, "https://frontend.ruehrstaat.org/app/welcome?success=false")
-	}
-	if !cache.HasState("user_discord_login", "state-123") {
-		t.Fatal("oauth state was consumed on browser binding mismatch")
 	}
 }
 
@@ -739,4 +680,126 @@ func mustAtoi(t *testing.T, s string) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+const discordUserJSON = `{"id":"80351110224678912","username":"cmdr","discriminator":"1234"}`
+
+// setupDiscordLogin wires Discord login the way main.go does, for the session user, whose
+// account is linked to discordUserJSON.
+func setupDiscordLogin(t *testing.T) *entities.User {
+	t.Helper()
+	user, _ := setupCredentials(t)
+	if err := authpkg.InitializeDiscord(nox.NewStateStore(cache.Redis)); err != nil {
+		t.Fatal(err)
+	}
+	authtest.StubDiscord(t, discordUserJSON)
+	if err := db.DB.Exec("UPDATE users SET discord_id = ? WHERE id = ?", "80351110224678912", user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	return user
+}
+
+// beginDiscordLoginFlow starts a login and returns the state Discord sends back with and the
+// cookie that binds it to the browser.
+func beginDiscordLoginFlow(t *testing.T) (string, *http.Cookie) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "https://api.example/v1/auth/login/discord?redirect_to="+url.QueryEscape("https://app.example/de/auth/callbacks/discord"), nil)
+	beginDiscordLogin(c)
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.URL == "" {
+		t.Fatalf("begin = %d %s, want an authorize URL", w.Code, w.Body.String())
+	}
+	authorize, err := url.Parse(body.URL)
+	if err != nil || authorize.Host != "discord.com" || authorize.Query().Get("redirect_uri") != "https://api.example/v1/auth/discord/callback" {
+		t.Fatalf("authorize URL = %q, want Discord with the login callback", body.URL)
+	}
+	for _, cookie := range w.Result().Cookies() {
+		if cookie.Value == authorize.Query().Get("state") {
+			return cookie.Value, cookie
+		}
+	}
+	t.Fatalf("begin set no cookie for the state, Set-Cookie %q", w.Header().Values("Set-Cookie"))
+	return "", nil
+}
+
+func discordLoginCallbackWith(state string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "https://api.example/v1/auth/discord/callback?code=oauth-code&state="+state, nil)
+	c.Request.Header.Set("Accept", "text/html")
+	c.Request.AddCookie(cookie)
+	discordLoginCallback(c)
+	return w
+}
+
+func responseCookie(w *httptest.ResponseRecorder, name string) *http.Cookie {
+	for _, cookie := range w.Result().Cookies() {
+		if cookie.Name == name {
+			return cookie
+		}
+	}
+	return nil
+}
+
+func TestDiscordLogin(t *testing.T) {
+	const back = "https://app.example/de/auth/callbacks/discord"
+
+	t.Run("an account without TOTP gets a session", func(t *testing.T) {
+		setupDiscordLogin(t)
+		state, cookie := beginDiscordLoginFlow(t)
+		w := discordLoginCallbackWith(state, cookie)
+		if got := w.Header().Get("Location"); got != back+"?success=true" || responseCookie(w, "refresh_token") == nil {
+			t.Fatalf("callback = %d to %q, want a session and %q", w.Code, got, back+"?success=true")
+		}
+	})
+
+	t.Run("an account with TOTP gets no session until the code from the cookie's step", func(t *testing.T) {
+		user := setupDiscordLogin(t)
+		enableLegacyTOTP(t, user)
+		state, cookie := beginDiscordLoginFlow(t)
+		w := discordLoginCallbackWith(state, cookie)
+		mfa := responseCookie(w, discordMFACookieName)
+		if got := w.Header().Get("Location"); got != back+"?success=mfa" || responseCookie(w, "refresh_token") != nil {
+			t.Fatalf("callback = %d to %q, Set-Cookie %q; want no session and %q", w.Code, got, w.Header().Values("Set-Cookie"), back+"?success=mfa")
+		}
+		if mfa == nil || mfa.Value == "" || mfa.Path != "/v1/auth/login/totp" || !mfa.HttpOnly || !mfa.Secure || mfa.SameSite != http.SameSiteLaxMode || strings.Contains(w.Header().Get("Location"), mfa.Value) {
+			t.Fatalf("MFA cookie = %+v, want an HttpOnly, Secure, Lax cookie for the TOTP endpoint only", mfa)
+		}
+
+		totpWithCookie := func(code string) *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/auth/login/totp", strings.NewReader(`{"code":"`+code+`"}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Request.Header.Set("Origin", "https://app.example")
+			c.Request.AddCookie(mfa)
+			loginTotp(c)
+			return w
+		}
+		code := currentTOTP(t)
+		wrong := fmt.Sprintf("%06d", (mustAtoi(t, code)+1)%1000000)
+		if got := expectAPIError(t, totpWithCookie(wrong), http.StatusForbidden, "A4003"); got != "" {
+			t.Fatalf("state after a wrong code = %q, want the cookie's state kept out of the body", got)
+		}
+		w = totpWithCookie(code)
+		if cleared := responseCookie(w, discordMFACookieName); w.Code != http.StatusOK || responseCookie(w, "refresh_token") == nil || cleared == nil || cleared.MaxAge >= 0 {
+			t.Fatalf("answer = %d %s, Set-Cookie %q; want a session and the MFA cookie cleared", w.Code, w.Body.String(), w.Header().Values("Set-Cookie"))
+		}
+	})
+
+	t.Run("a callback without the browser's state cookie is refused and keeps the state", func(t *testing.T) {
+		setupDiscordLogin(t)
+		state, cookie := beginDiscordLoginFlow(t)
+		w := discordLoginCallbackWith(state, &http.Cookie{Name: cookie.Name, Value: strings.Repeat("0", len(state))})
+		if got := w.Header().Get("Location"); got != "https://app.example/auth/callbacks/discord?success=false" || responseCookie(w, "refresh_token") != nil {
+			t.Fatalf("callback = %d to %q, want no session", w.Code, got)
+		}
+		if got := discordLoginCallbackWith(state, cookie).Header().Get("Location"); got != back+"?success=true" {
+			t.Fatalf("callback from the right browser afterwards went to %q, want %q", got, back+"?success=true")
+		}
+	})
 }

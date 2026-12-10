@@ -50,7 +50,6 @@ var (
 	ErrEmailChangeNotRequested      = errors.New(2005, *ErrPackageAuth, 400, "", "Email change not requested")
 	ErrRedirectUrlMissing           = errors.New(2006, *ErrPackageAuth, 400, "", "Redirect url missing")
 	ErrStateIsMissing               = errors.New(2007, *ErrPackageAuth, 400, "", "State is missing")
-	ErrCodeIsMissing                = errors.New(2008, *ErrPackageAuth, 400, "", "Code is missing")
 	ErrDiscordNotLinked             = errors.New(2009, *ErrPackageAuth, 400, "", "Discord not linked")
 	ErrFidoNameIsMissing            = errors.New(2010, *ErrPackageAuth, 400, "", "Fido name is missing")
 	ErrOTPIsNotSet                  = errors.New(2011, *ErrPackageAuth, 400, "", "OTP is not set")

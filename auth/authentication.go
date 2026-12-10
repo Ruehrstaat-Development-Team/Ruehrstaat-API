@@ -57,7 +57,8 @@ func CheckUserLoginAllowance(user *entities.User) *errors.RstError {
 	return nil
 }
 
-// loginPipeline finishes password logins: account checks, the TOTP step and the session.
+// loginPipeline finishes password and Discord logins: account checks, the TOTP step and the
+// session.
 // Set by InitializeCredentials.
 var loginPipeline *noxauth.Pipeline
 
@@ -180,7 +181,7 @@ func loginWithPassword(c *gin.Context, user *entities.User, password string, otp
 		return nil, "", noxError(c, err, ErrUserOtpWrong)
 	}
 	if outcome.Status == noxauth.StatusMFARequired {
-		return nil, outcome.Challenge.ChallengeID + "." + outcome.Challenge.BindingToken, ErrUserOtpMissing
+		return nil, pendingMFAState(outcome.Challenge), ErrUserOtpMissing
 	}
 
 	pair, rstErr := tokenPairFrom(outcome.Tokens)
@@ -191,8 +192,14 @@ func loginWithPassword(c *gin.Context, user *entities.User, password string, otp
 	return pair, "", nil
 }
 
-// CompleteLoginWithOTP finishes a login that Login answered with ErrUserOtpMissing. A wrong
-// code (ErrUserOtpWrong) keeps the state usable until the TOTP budget runs out.
+// pendingMFAState is the state a login waiting for its TOTP code goes on with.
+func pendingMFAState(challenge *noxauth.PendingMFAChallenge) string {
+	return challenge.ChallengeID + "." + challenge.BindingToken
+}
+
+// CompleteLoginWithOTP finishes a login that Login answered with ErrUserOtpMissing, or a
+// DiscordLogin's MFAState. A wrong code (ErrUserOtpWrong) keeps the state usable until the TOTP
+// budget runs out.
 func CompleteLoginWithOTP(c *gin.Context, state string, code string) (*TokenPair, *errors.RstError) {
 	challengeID, bindingToken, ok := strings.Cut(state, ".")
 	if !ok {
@@ -267,8 +274,7 @@ func RequireSessionBoundAuth(ctx *gin.Context) (*entities.User, *errors.RstError
 	return principalSession(p).user, nil
 }
 
-// RequireCurrentBrowserSession authenticates with the refresh cookie alone, for browser
-// navigations that carry no access token (the Discord link callback) and for
+// RequireCurrentBrowserSession authenticates with the refresh cookie alone, for
 // RequireFreshBrowserSession.
 func RequireCurrentBrowserSession(ctx *gin.Context) (*entities.User, *entities.RefreshToken, *errors.RstError) {
 	refreshToken, cookieErr := ctx.Cookie(refreshCookieName)

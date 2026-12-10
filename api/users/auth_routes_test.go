@@ -1,21 +1,24 @@
 package users
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"ruehrstaat-backend/auth"
+	"ruehrstaat-backend/auth/authtest"
+	"ruehrstaat-backend/auth/nox"
 	"ruehrstaat-backend/cache"
+	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	miniredis "github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 )
 
 func TestSensitiveUserRoutesRejectLegacyBearerOnlyIdentityTokens(t *testing.T) {
@@ -163,79 +166,6 @@ func mustLegacyIdentityToken(t *testing.T, secret string) string {
 	return tokenString
 }
 
-func TestHasFreshDiscordLinkCallbackSession(t *testing.T) {
-	now := time.Now()
-	userID := uuid.New()
-	sessionID := uuid.New()
-
-	tests := []struct {
-		name        string
-		liveUserID  uuid.UUID
-		liveSession uuid.UUID
-		authTime    time.Time
-		want        bool
-	}{
-		{name: "matching fresh session", liveUserID: userID, liveSession: sessionID, authTime: now.Add(-(time.Minute)), want: true},
-		{name: "stale session", liveUserID: userID, liveSession: sessionID, authTime: now.Add(-(auth.FreshBrowserSessionMaxAge + time.Second)), want: false},
-		{name: "wrong user", liveUserID: uuid.New(), liveSession: sessionID, authTime: now.Add(-(time.Minute)), want: false},
-		{name: "wrong session", liveUserID: userID, liveSession: uuid.New(), authTime: now.Add(-(time.Minute)), want: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			liveUser := &entities.User{ID: tt.liveUserID}
-			liveSessionObj := &entities.RefreshToken{ID: tt.liveSession, AuthTime: tt.authTime}
-
-			if got := hasFreshDiscordLinkCallbackSession(liveUser, liveSessionObj, userID, sessionID, now); got != tt.want {
-				t.Fatalf("hasFreshDiscordLinkCallbackSession() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestDiscordLinkCallbackRejectsMismatchedBrowserBindingWithoutConsumingState(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	t.Setenv("FRONTEND_URL", "https://frontend.ruehrstaat.org/app")
-
-	cleanup := setupUsersHandlerTestRedis(t)
-	defer cleanup()
-
-	userID := uuid.New()
-	sessionID := uuid.New()
-	cache.BeginSpecificState("user_discord_link", "state-123", map[string]string{
-		"redirect_to":     "https://frontend.ruehrstaat.org/app/settings",
-		"user_id":         userID.String(),
-		"session_id":      sessionID.String(),
-		"code_verifier":   "verifier",
-		"browser_binding": "expected-binding",
-	}, 0)
-
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/v1/users/link/discord/callback?state=state-123&code=oauth-code", nil)
-	c.Request.AddCookie(&http.Cookie{Name: discordLinkBindingCookieName, Value: "wrong-binding"})
-
-	discordLinkCallback(c)
-
-	if w.Code != http.StatusTemporaryRedirect {
-		t.Fatalf("status = %d, want %d", w.Code, http.StatusTemporaryRedirect)
-	}
-	location := w.Header().Get("Location")
-	parsedLocation, err := url.Parse(location)
-	if err != nil {
-		t.Fatalf("url.Parse(Location) returned error: %v", err)
-	}
-	if parsedLocation.Scheme != "https" || parsedLocation.Host != "frontend.ruehrstaat.org" || parsedLocation.Path != "/app/settings" {
-		t.Fatalf("Location = %q, want redirect to frontend settings", location)
-	}
-	if parsedLocation.Query().Get("success") != "false" || parsedLocation.Query().Get("rs") != "1" {
-		t.Fatalf("Location query = %q, want success=false and rs=1", parsedLocation.RawQuery)
-	}
-	if !cache.HasState("user_discord_link", "state-123") {
-		t.Fatal("oauth state was consumed on browser binding mismatch")
-	}
-}
-
 func TestDiscordLinkCallbackRedirectsBrowserFailuresToFrontend(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Setenv("FRONTEND_URL", "https://frontend.ruehrstaat.org/app")
@@ -256,53 +186,107 @@ func TestDiscordLinkCallbackRedirectsBrowserFailuresToFrontend(t *testing.T) {
 	}
 }
 
-func TestDiscordLinkCallbackFallsBackToFrontendOnInvalidStoredRedirect(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	t.Setenv("FRONTEND_URL", "https://frontend.ruehrstaat.org/app")
+const discordUserJSON = `{"id":"80351110224678912","username":"cmdr","discriminator":"1234"}`
 
-	cleanup := setupUsersHandlerTestRedis(t)
-	defer cleanup()
-
-	userID := uuid.New()
-	sessionID := uuid.New()
-	cache.BeginSpecificState("user_discord_link", "state-123", map[string]string{
-		"redirect_to":     "https://evil.example/callback",
-		"user_id":         userID.String(),
-		"session_id":      sessionID.String(),
-		"code_verifier":   "verifier",
-		"browser_binding": "expected-binding",
-	}, 0)
-
+// beginDiscordLinkFlow starts a link from a fresh website session of user and returns that
+// session, the state Discord sends back with and the cookie that binds it to the browser.
+func beginDiscordLinkFlow(t *testing.T, user *entities.User) (uuid.UUID, string, *http.Cookie) {
+	t.Helper()
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/v1/users/link/discord/callback?state=state-123&code=oauth-code", nil)
-	c.Request.Header.Set("Accept", "text/html,application/xhtml+xml")
-
-	discordLinkCallback(c)
-
-	if w.Code != http.StatusTemporaryRedirect {
-		t.Fatalf("status = %d, want %d", w.Code, http.StatusTemporaryRedirect)
+	c.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/users/link/discord", nil)
+	pair, rstErr := auth.CreateTokenPairForUser(c, user)
+	if rstErr != nil {
+		t.Fatal(rstErr)
 	}
-	location := w.Header().Get("Location")
-	if location != "https://frontend.ruehrstaat.org/app?rs=1&success=false" {
-		t.Fatalf("Location = %q, want %q", location, "https://frontend.ruehrstaat.org/app?rs=1&success=false")
+
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/users/link/discord?redirect_to="+url.QueryEscape("https://app.example/de/settings"), nil)
+	c.Request.Header.Set("Origin", "https://app.example")
+	c.Request.AddCookie(&http.Cookie{Name: "refresh_token", Value: pair.RefreshToken})
+	beginDiscordLink(c)
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.URL == "" {
+		t.Fatalf("begin = %d %s, want an authorize URL", w.Code, w.Body.String())
+	}
+	authorize, err := url.Parse(body.URL)
+	if err != nil || authorize.Query().Get("redirect_uri") != "https://api.example/v1/users/link/discord/callback" {
+		t.Fatalf("authorize URL = %q, want the link callback", body.URL)
+	}
+	for _, cookie := range w.Result().Cookies() {
+		if cookie.Value == authorize.Query().Get("state") {
+			return pair.SessionID, cookie.Value, cookie
+		}
+	}
+	t.Fatalf("begin set no cookie for the state, Set-Cookie %q", w.Header().Values("Set-Cookie"))
+	return uuid.Nil, "", nil
+}
+
+// TestDiscordLinkCallback runs the callback as the navigation from Discord it is: no access
+// token, no Origin, only the state cookie.
+func TestDiscordLinkCallback(t *testing.T) {
+	tests := []struct {
+		name   string
+		before func(t *testing.T, user *entities.User, sessionID uuid.UUID)
+		linked bool
+	}{
+		{name: "links the account", linked: true},
+		{name: "refuses a signed-out session", before: func(t *testing.T, _ *entities.User, sessionID uuid.UUID) {
+			mustExec(t, "UPDATE refresh_tokens SET is_revoked = true WHERE id = ?", sessionID)
+		}},
+		{name: "refuses another account's session", before: func(t *testing.T, _ *entities.User, sessionID uuid.UUID) {
+			mustExec(t, "INSERT INTO users (id, cmdr_name, is_activated, is_banned) VALUES (?, 'Other', true, false)", uuid.New())
+			mustExec(t, "UPDATE refresh_tokens SET user_id = (SELECT id FROM users WHERE cmdr_name = 'Other') WHERE id = ?", sessionID)
+		}},
+		{name: "refuses a session no longer fresh", before: func(t *testing.T, _ *entities.User, sessionID uuid.UUID) {
+			mustExec(t, "UPDATE refresh_tokens SET auth_time = ? WHERE id = ?", time.Now().Add(-auth.FreshBrowserSessionMaxAge-time.Minute), sessionID)
+		}},
+		{name: "refuses a Discord account linked elsewhere", before: func(t *testing.T, _ *entities.User, _ uuid.UUID) {
+			mustExec(t, "INSERT INTO users (id, cmdr_name, is_activated, is_banned, discord_id) VALUES (?, 'Other', true, false, '80351110224678912')", uuid.New())
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			user := authtest.Setup(t)
+			if err := auth.InitializeSessions(nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := auth.InitializeDiscord(nox.NewStateStore(cache.Redis)); err != nil {
+				t.Fatal(err)
+			}
+			authtest.StubDiscord(t, discordUserJSON)
+			sessionID, state, cookie := beginDiscordLinkFlow(t, user)
+			if tt.before != nil {
+				tt.before(t, user, sessionID)
+			}
+
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodGet, "https://api.example/v1/users/link/discord/callback?code=oauth-code&state="+state, nil)
+			c.Request.AddCookie(cookie)
+			discordLinkCallback(c)
+
+			want := "https://app.example/de/settings?rs=1&success=" + strconv.FormatBool(tt.linked)
+			if got := w.Header().Get("Location"); got != want {
+				t.Fatalf("callback = %d to %q, want %q", w.Code, got, want)
+			}
+			var discordID, discordName *string
+			if err := db.DB.Raw("SELECT discord_id, discord_name FROM users WHERE id = ?", user.ID).Row().Scan(&discordID, &discordName); err != nil {
+				t.Fatal(err)
+			}
+			if linked := discordID != nil && *discordID == "80351110224678912" && discordName != nil && *discordName == "cmdr#1234"; linked != tt.linked {
+				t.Fatalf("discord_id %v, discord_name %v; want linked = %v", discordID, discordName, tt.linked)
+			}
+		})
 	}
 }
 
-func setupUsersHandlerTestRedis(t *testing.T) func() {
+func mustExec(t *testing.T, statement string, args ...any) {
 	t.Helper()
-
-	server, err := miniredis.Run()
-	if err != nil {
-		t.Fatalf("failed to start miniredis: %v", err)
-	}
-
-	previous := cache.Redis
-	cache.Redis = redis.NewClient(&redis.Options{Addr: server.Addr()})
-
-	return func() {
-		_ = cache.Redis.Close()
-		cache.Redis = previous
-		server.Close()
+	if err := db.DB.Exec(statement, args...).Error; err != nil {
+		t.Fatal(err)
 	}
 }

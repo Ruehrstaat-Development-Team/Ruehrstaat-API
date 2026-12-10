@@ -13,6 +13,6 @@ type loginBody struct {
 }
 
 type loginTotpBody struct {
-	State string `json:"state" binding:"required"`
+	State string `json:"state"` // empty for a Discord login, whose state is in its cookie
 	Code  string `json:"code" binding:"required"`
 }
