@@ -2,20 +2,29 @@ package auth
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	authpkg "ruehrstaat-backend/auth"
+	"ruehrstaat-backend/auth/nox"
 	"ruehrstaat-backend/cache"
-	"ruehrstaat-backend/errors"
+	"ruehrstaat-backend/db"
+	"ruehrstaat-backend/db/entities"
 
 	miniredis "github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/lib/pq"
+	"github.com/pquerna/otp/totp"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestAuthCookieHandlersReturnInvalidTokenWhenRefreshCookieMissing(t *testing.T) {
@@ -360,87 +369,6 @@ func TestWriteSessionTokenResponseUsesStandardContract(t *testing.T) {
 	}
 }
 
-func TestNextLoginOtpState(t *testing.T) {
-	cleanup := setupAuthHandlerTestRedis(t)
-	defer cleanup()
-
-	currentState := beginLoginOtpState("user-123", "hash-1")
-
-	var payload map[string]string
-	if ok := cache.GetState("login_otp", currentState, &payload); !ok {
-		t.Fatal("initial otp state missing")
-	}
-	if payload["user_id"] != "user-123" {
-		t.Fatalf("user_id = %q, want %q", payload["user_id"], "user-123")
-	}
-	if payload["password_hash"] != "hash-1" {
-		t.Fatalf("password_hash = %q, want %q", payload["password_hash"], "hash-1")
-	}
-
-	t.Run("preserves current state on otp rate limit", func(t *testing.T) {
-		nextState := nextLoginOtpState(currentState, "user-123", "hash-1", authpkg.ErrUserOtpRateLimited)
-		if nextState != currentState {
-			t.Fatalf("nextLoginOtpState() = %q, want %q", nextState, currentState)
-		}
-		if !cache.HasState("login_otp", currentState) {
-			t.Fatal("current otp state was removed on rate limit")
-		}
-	})
-
-	t.Run("rotates state on wrong otp", func(t *testing.T) {
-		nextState := nextLoginOtpState(currentState, "user-123", "hash-2", authpkg.ErrUserOtpWrong)
-		if nextState == "" || nextState == currentState {
-			t.Fatalf("nextLoginOtpState() = %q, want new state", nextState)
-		}
-		if cache.HasState("login_otp", currentState) {
-			t.Fatal("old otp state still exists after wrong otp")
-		}
-		if !cache.HasState("login_otp", nextState) {
-			t.Fatal("new otp state missing after wrong otp")
-		}
-		var nextPayload map[string]string
-		if ok := cache.GetState("login_otp", nextState, &nextPayload); !ok {
-			t.Fatal("new otp state payload missing after wrong otp")
-		}
-		if nextPayload["password_hash"] != "hash-2" {
-			t.Fatalf("rotated password_hash = %q, want %q", nextPayload["password_hash"], "hash-2")
-		}
-		currentState = nextState
-	})
-
-	t.Run("consumes state on terminal result", func(t *testing.T) {
-		nextState := nextLoginOtpState(currentState, "user-123", "hash-2", nil)
-		if nextState != "" {
-			t.Fatalf("nextLoginOtpState() = %q, want empty", nextState)
-		}
-		if cache.HasState("login_otp", currentState) {
-			t.Fatal("otp state still exists after terminal result")
-		}
-	})
-}
-
-func TestIsLoginTotpClientOtpError(t *testing.T) {
-	tests := []struct {
-		name string
-		err  *errors.RstError
-		want bool
-	}{
-		{name: "missing otp", err: authpkg.ErrUserOtpMissing, want: true},
-		{name: "wrong otp", err: authpkg.ErrUserOtpWrong, want: true},
-		{name: "rate limited", err: authpkg.ErrUserOtpRateLimited, want: false},
-		{name: "invalid state", err: authpkg.ErrInvalidState, want: false},
-		{name: "nil", err: nil, want: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := isLoginTotpClientOtpError(tt.err); got != tt.want {
-				t.Fatalf("isLoginTotpClientOtpError() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestDiscordLoginCallbackRedirectsBrowserFailuresToFrontend(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Setenv("FRONTEND_URL", "https://frontend.ruehrstaat.org/app")
@@ -465,8 +393,7 @@ func TestDiscordLoginCallbackFallsBackToCallbackPageOnInvalidStoredRedirect(t *t
 	gin.SetMode(gin.TestMode)
 	t.Setenv("FRONTEND_URL", "https://frontend.ruehrstaat.org/app")
 
-	cleanup := setupAuthHandlerTestRedis(t)
-	defer cleanup()
+	setupAuthHandlerTestRedis(t)
 
 	cache.BeginSpecificState("user_discord_login", "state-123", map[string]string{
 		"redirect_to":     "https://evil.example/callback",
@@ -516,8 +443,7 @@ func TestDiscordLoginCallbackRejectsMismatchedBrowserBindingWithoutConsumingStat
 	gin.SetMode(gin.TestMode)
 	t.Setenv("FRONTEND_URL", "https://frontend.ruehrstaat.org/app")
 
-	cleanup := setupAuthHandlerTestRedis(t)
-	defer cleanup()
+	setupAuthHandlerTestRedis(t)
 
 	cache.BeginSpecificState("user_discord_login", "state-123", map[string]string{
 		"redirect_to":     "https://frontend.ruehrstaat.org/app/welcome",
@@ -550,8 +476,7 @@ func TestCompletePassiveLoginReturnsNotYetVerifiedError(t *testing.T) {
 	t.Setenv("FRONTEND_URL", "https://app.example")
 	t.Setenv("BACKEND_URL", "https://api.example")
 
-	cleanup := setupAuthHandlerTestRedis(t)
-	defer cleanup()
+	setupAuthHandlerTestRedis(t)
 
 	cache.BeginSpecificState("passive_login", "token-123", "pending", time.Minute)
 	cache.BeginSpecificState("passive_login_session", "token-123", "session-123", time.Minute)
@@ -581,20 +506,237 @@ func TestCompletePassiveLoginReturnsNotYetVerifiedError(t *testing.T) {
 	}
 }
 
-func setupAuthHandlerTestRedis(t *testing.T) func() {
+func setupAuthHandlerTestRedis(t *testing.T) *miniredis.Miniredis {
 	t.Helper()
 
-	server, err := miniredis.Run()
-	if err != nil {
-		t.Fatalf("failed to start miniredis: %v", err)
-	}
-
+	server := miniredis.RunT(t)
 	previous := cache.Redis
 	cache.Redis = redis.NewClient(&redis.Options{Addr: server.Addr()})
-
-	return func() {
+	t.Cleanup(func() {
 		_ = cache.Redis.Close()
 		cache.Redis = previous
-		server.Close()
+	})
+	return server
+}
+
+const (
+	testOTPKey    = "abcdefghijklmnopqrstuvwxyz012345"
+	testTOTP      = "JBSWY3DPEHPK3PXP"
+	testEmail     = "cmdr@example.com"
+	testPassword  = "Str0ng!Password"
+	legacyBackup  = "Xk3-9fQz"
+	legacySecret  = "enc:r7nC62dzP7p9XPDQbNwiWMwWr/oH54tANUKJOy/bW1go5SwyQtGS8U/syi4=" // testTOTP, by the removed auth.OtpEncryptString
+	legacyCodeEnc = "enc:0p++LnX2cSnEalRJNyA07suqD+6iBcdkJuStZs0uqmUJiL4L"             // legacyBackup, likewise
+)
+
+// setupCredentials wires password login and TOTP the way main.go does, for the session user,
+// who signs in with testEmail and testPassword stored as a bcrypt hash from before Argon2id.
+func setupCredentials(t *testing.T) (*entities.User, *miniredis.Miniredis) {
+	t.Helper()
+	user := setupSessions(t)
+	server := setupAuthHandlerTestRedis(t)
+	t.Setenv("OTP_ENC_KEY", testOTPKey)
+	t.Setenv("OTP_ENC_KEY_V2", "")
+	secrets, err := nox.NewOTPSecretBox()
+	if err != nil {
+		t.Fatal(err)
 	}
+	if err := authpkg.InitializeCredentials(secrets, nox.NewRedisRateLimiter(cache.Redis), nox.NewRedisReplayGuard(cache.Redis), nox.NewStateStore(cache.Redis), nil); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(testPassword), authpkg.BcryptCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DB.Exec("UPDATE users SET email = ?, password = ? WHERE id = ?", testEmail, string(hash), user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	return user, server
+}
+
+// enableLegacyTOTP gives the user TOTP as enrolled before octanox: an "enc:" secret and an
+// "enc:" backup code.
+func enableLegacyTOTP(t *testing.T, user *entities.User) {
+	t.Helper()
+	if err := db.DB.Exec("UPDATE users SET otp_active = true, otp_verified = true, otp_secret = ?, otp_backup_codes = ? WHERE id = ?", legacySecret, pq.StringArray{legacyCodeEnc}, user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func postAuth(handler gin.HandlerFunc, body string, clientIP string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "https://api.example/v1/auth/login", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("Origin", "https://app.example")
+	c.Request.RemoteAddr = clientIP + ":4711"
+	handler(c)
+	return w
+}
+
+func loginBodyJSON(email string, password string) string {
+	body, _ := json.Marshal(map[string]string{"email": email, "password": password})
+	return string(body)
+}
+
+func totpBodyJSON(state string, code string) string {
+	body, _ := json.Marshal(map[string]string{"state": state, "code": code})
+	return string(body)
+}
+
+// expectAPIError checks the status and code of an error answer and returns its state.
+func expectAPIError(t *testing.T, w *httptest.ResponseRecorder, status int, code string) string {
+	t.Helper()
+	var body struct {
+		Code  string `json:"code"`
+		State string `json:"state"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	if w.Code != status || body.Code != code {
+		t.Fatalf("answer = %d %s, want %d %s", w.Code, w.Body.String(), status, code)
+	}
+	return body.State
+}
+
+func expectSignedIn(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	if w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Set-Cookie"), "refresh_token=") {
+		t.Fatalf("answer = %d %s, want a session", w.Code, w.Body.String())
+	}
+}
+
+func currentTOTP(t *testing.T) string {
+	t.Helper()
+	code, err := totp.GenerateCode(testTOTP, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code
+}
+
+func TestPasswordLoginWithTOTP(t *testing.T) {
+	user, _ := setupCredentials(t)
+	enableLegacyTOTP(t, user)
+	const ip = "198.51.100.7"
+
+	// The password alone yields no session, only the state for the second step.
+	w := postAuth(login, loginBodyJSON(testEmail, testPassword), ip)
+	state := expectAPIError(t, w, http.StatusPreconditionRequired, "A2003")
+	if state == "" || strings.Contains(w.Header().Get("Set-Cookie"), "refresh_token=") {
+		t.Fatalf("login of a TOTP account = %s, Set-Cookie %q; want a state and no session", w.Body.String(), w.Header().Get("Set-Cookie"))
+	}
+	var stored string
+	db.DB.Raw("SELECT password FROM users WHERE id = ?", user.ID).Scan(&stored)
+	if !strings.HasPrefix(stored, "$argon2id$") {
+		t.Fatalf("password hash after login = %q, want it upgraded to Argon2id", stored)
+	}
+
+	// A wrong or malformed code keeps the login waiting under the same state.
+	code := currentTOTP(t)
+	wrong := fmt.Sprintf("%06d", (mustAtoi(t, code)+1)%1000000)
+	for _, attempt := range []string{wrong, "abc"} {
+		if got := expectAPIError(t, postAuth(loginTotp, totpBodyJSON(state, attempt), ip), http.StatusForbidden, "A4003"); got != state {
+			t.Fatalf("state after code %q = %q, want %q", attempt, got, state)
+		}
+	}
+	expectSignedIn(t, postAuth(loginTotp, totpBodyJSON(state, code), ip))
+	expectAPIError(t, postAuth(loginTotp, totpBodyJSON(state, code), ip), http.StatusBadRequest, "A1007")
+
+	// The same code does not sign in twice; a backup code stored before octanox does, once.
+	state = expectAPIError(t, postAuth(login, loginBodyJSON(testEmail, testPassword), ip), http.StatusPreconditionRequired, "A2003")
+	expectAPIError(t, postAuth(loginTotp, totpBodyJSON(state, code), ip), http.StatusForbidden, "A4003")
+	expectSignedIn(t, postAuth(loginTotp, totpBodyJSON(state, legacyBackup), ip))
+	var remaining string
+	db.DB.Raw("SELECT otp_backup_codes FROM users WHERE id = ?", user.ID).Scan(&remaining)
+	if remaining != "{}" {
+		t.Fatalf("backup codes after use = %q, want none", remaining)
+	}
+}
+
+func TestPasswordLoginRateLimits(t *testing.T) {
+	t.Run("an account blocks after five attempts, for exactly the block", func(t *testing.T) {
+		_, server := setupCredentials(t)
+		for range 5 {
+			expectAPIError(t, postAuth(login, loginBodyJSON(testEmail, "Wr0ng!Password"), "198.51.100.1"), http.StatusNotFound, "A4005")
+		}
+		// From elsewhere and with the right password: the account stays blocked.
+		w := postAuth(login, loginBodyJSON(" CMDR@example.com", testPassword), "198.51.100.2")
+		expectAPIError(t, w, http.StatusTooManyRequests, "A9004")
+		if got := w.Header().Get("Retry-After"); got != "1800" {
+			t.Fatalf("Retry-After = %q, want 1800", got)
+		}
+		server.FastForward(30*time.Minute + time.Second)
+		expectSignedIn(t, postAuth(login, loginBodyJSON(testEmail, testPassword), "198.51.100.2"))
+	})
+
+	t.Run("concurrent attempts are counted atomically", func(t *testing.T) {
+		setupCredentials(t)
+		var checked, limited atomic.Int32
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() {
+				switch postAuth(login, loginBodyJSON("ghost@example.com", testPassword), "198.51.100.3").Code {
+				case http.StatusNotFound:
+					checked.Add(1)
+				case http.StatusTooManyRequests:
+					limited.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if checked.Load() != 5 || limited.Load() != 15 {
+			t.Fatalf("checked %d and limited %d of 20 attempts, want 5 and 15", checked.Load(), limited.Load())
+		}
+	})
+
+	t.Run("TOTP codes have a per-account budget across logins", func(t *testing.T) {
+		user, _ := setupCredentials(t)
+		enableLegacyTOTP(t, user)
+		code := currentTOTP(t)
+		wrong := fmt.Sprintf("%06d", (mustAtoi(t, code)+1)%1000000)
+
+		state := expectAPIError(t, postAuth(login, loginBodyJSON(testEmail, testPassword), "198.51.100.4"), http.StatusPreconditionRequired, "A2003")
+		for range 4 {
+			expectAPIError(t, postAuth(loginTotp, totpBodyJSON(state, wrong), "198.51.100.4"), http.StatusForbidden, "A4003")
+		}
+		// The fifth wrong code ends this login.
+		expectAPIError(t, postAuth(loginTotp, totpBodyJSON(state, wrong), "198.51.100.4"), http.StatusTooManyRequests, "A2013")
+		expectAPIError(t, postAuth(loginTotp, totpBodyJSON(state, code), "198.51.100.4"), http.StatusBadRequest, "A1007")
+
+		// A new login from another address gets no new budget: even the right code waits.
+		state = expectAPIError(t, postAuth(login, loginBodyJSON(testEmail, testPassword), "203.0.113.9"), http.StatusPreconditionRequired, "A2003")
+		w := postAuth(loginTotp, totpBodyJSON(state, code), "203.0.113.9")
+		expectAPIError(t, w, http.StatusTooManyRequests, "A2013")
+		if got := w.Header().Get("Retry-After"); got != "900" {
+			t.Fatalf("Retry-After = %q, want 900", got)
+		}
+	})
+}
+
+func TestPasswordLoginAgainstBcryptHashes(t *testing.T) {
+	setupCredentials(t)
+	const ip = "198.51.100.5"
+
+	// bcrypt reads only 72 bytes; a longer password is wrong, not a server error.
+	expectAPIError(t, postAuth(login, loginBodyJSON(testEmail, testPassword+strings.Repeat("x", 72)), ip), http.StatusNotFound, "A4005")
+
+	// An unknown email costs a bcrypt check too, so timing does not reveal accounts.
+	timed := func(email string) time.Duration {
+		start := time.Now()
+		expectAPIError(t, postAuth(login, loginBodyJSON(email, "Wr0ng!Password"), ip), http.StatusNotFound, "A4005")
+		return time.Since(start)
+	}
+	known, unknown := timed(testEmail), timed("ghost@example.com")
+	if unknown < known/2 {
+		t.Fatalf("unknown email answered in %v, a wrong password in %v; want comparable times", unknown, known)
+	}
+}
+
+func mustAtoi(t *testing.T, s string) int {
+	t.Helper()
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

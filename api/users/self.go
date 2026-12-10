@@ -102,9 +102,9 @@ func requestPasswordReset(c *gin.Context) {
 		return
 	}
 
-	if err := auth.CheckAndIncrementPasswordResetRequestRateLimit(c.Request.Context(), dto.Email, c.ClientIP()); err != nil {
-		c.Error(err.Error())
-		c.JSON(200, gin.H{"message": "Reset token sent successfully"})
+	// Counted per email whether or not an account has it, so the 429 tells nothing about accounts.
+	if err := auth.ReservePasswordResetRequest(c, dto.Email); err != nil {
+		errors.ReturnWithError(c, err)
 		return
 	}
 

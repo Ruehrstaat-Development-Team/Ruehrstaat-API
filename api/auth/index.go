@@ -33,26 +33,6 @@ func clearRefreshTokenCookie(c *gin.Context) {
 	setRefreshTokenCookie(c, "", -1)
 }
 
-func beginLoginOtpState(userID string, passwordHash string) string {
-	return cache.BeginState("login_otp", map[string]string{
-		"user_id":       userID,
-		"password_hash": passwordHash,
-	}, time.Minute*3)
-}
-
-func nextLoginOtpState(currentState string, userID string, passwordHash string, err *errors.RstError) string {
-	if err == auth.ErrUserOtpRateLimited {
-		return currentState
-	}
-
-	cache.DeleteState("login_otp", currentState)
-	if err == auth.ErrUserOtpWrong {
-		return beginLoginOtpState(userID, passwordHash)
-	}
-
-	return ""
-}
-
 func writeSessionTokenResponse(c *gin.Context, token *auth.TokenPair) {
 	setRefreshTokenCookie(c, token.RefreshToken, 60*60*24*30)
 	c.JSON(http.StatusOK, token)
@@ -208,8 +188,13 @@ func register(c *gin.Context) {
 		return
 	}
 
+	if err := auth.ReserveRegistrationAttempt(c); err != nil {
+		errors.ReturnWithError(c, err)
+		return
+	}
+
 	err := auth.Register(c, dto.Email, dto.Password, dto.CmdrName, false)
-	if err == auth.ErrInvalidEmail || err == auth.ErrEmailTaken || err == auth.ErrPasswordTooWeak || err == auth.ErrRegistrationRateLimited || err == auth.ErrCmdrNameRequired {
+	if err == auth.ErrInvalidEmail || err == auth.ErrEmailTaken || err == auth.ErrPasswordTooWeak || err == auth.ErrCmdrNameRequired {
 		errors.ReturnWithError(c, err)
 		return
 	}
@@ -235,15 +220,10 @@ func login(c *gin.Context) {
 		return
 	}
 
-	token, user, err := auth.Login(c, dto.Email, dto.Password, dto.Otp)
-	if err == auth.ErrUserNotFound || err == auth.ErrInvalidCredentials {
+	token, user, otpState, err := auth.Login(c, dto.Email, dto.Password, dto.Otp)
+	if err == auth.ErrInvalidCredentials {
 		c.Error(err.Error())
 		errors.ReturnWithError(c, auth.ErrUserNotFoundOrInvalidCredentials)
-		return
-	}
-
-	if err == auth.ErrUserBanned {
-		errors.ReturnWithError(c, err)
 		return
 	}
 
@@ -262,29 +242,11 @@ func login(c *gin.Context) {
 
 	if err == auth.ErrUserOtpMissing {
 		c.Error(err.Error())
-		otpState := beginLoginOtpState(user.ID.String(), user.Password)
-
-		c.JSON(err.HtmlCode(), gin.H{
-			"error": err.Message(),
-			"code":  err.Code(),
-			"name":  err.Nickname(),
-			"state": otpState,
-		})
+		writeOtpStateError(c, err, otpState)
 		return
 	}
 
-	if err == auth.ErrLoginRateLimited || err == auth.ErrUserOtpRateLimited {
-		errors.ReturnWithError(c, err)
-		return
-	}
-
-	if err == auth.ErrUserOtpWrong {
-		c.Error(err.Error())
-		errors.ReturnWithError(c, err)
-		return
-	}
-
-	if err == auth.ErrLoginRateLimited || err == auth.ErrUserOtpRateLimited {
+	if err == auth.ErrUserBanned || err == auth.ErrLoginRateLimited || err == auth.ErrUserOtpRateLimited || err == auth.ErrUserOtpWrong {
 		errors.ReturnWithError(c, err)
 		return
 	}
@@ -310,76 +272,39 @@ func loginTotp(c *gin.Context) {
 		return
 	}
 
-	var payload map[string]string
-	if ok := cache.GetState("login_otp", dto.State, &payload); !ok {
-		errors.ReturnWithError(c, auth.ErrInvalidState)
+	token, err := auth.CompleteLoginWithOTP(c, dto.State, dto.Code)
+	if err == auth.ErrUserOtpWrong {
+		// The login waits for the next code under the same state.
+		writeOtpStateError(c, err, dto.State)
 		return
 	}
 
-	token, user, err := auth.CompleteLoginWithOTP(c, payload["user_id"], payload["password_hash"], dto.Code)
-	if err == auth.ErrInvalidState {
-		nextLoginOtpState(dto.State, payload["user_id"], payload["password_hash"], err)
-		errors.ReturnWithError(c, err)
-		return
-	}
-	if err == auth.ErrUserNotFound || err == auth.ErrInvalidCredentials {
-		nextLoginOtpState(dto.State, payload["user_id"], payload["password_hash"], err)
-		c.Error(err.Error())
+	if err == auth.ErrInvalidCredentials {
 		errors.ReturnWithError(c, auth.ErrUserNotFoundOrInvalidCredentials)
 		return
 	}
 
-	if err == auth.ErrUserBanned {
-		nextLoginOtpState(dto.State, payload["user_id"], payload["password_hash"], err)
-		errors.ReturnWithError(c, err)
-		return
-	}
-
-	if err == auth.ErrUserNotActivated {
-		nextLoginOtpState(dto.State, payload["user_id"], payload["password_hash"], err)
-		c.Error(err.Error())
-		activateState := cache.BeginState("resend_activate", user.ID, time.Minute*5)
-
-		c.JSON(err.HtmlCode(), gin.H{
-			"error": err.Message(),
-			"code":  err.Code(),
-			"name":  err.Nickname(),
-			"state": activateState,
-		})
-		return
-	}
-
-	if isLoginTotpClientOtpError(err) {
-		c.Error(err.Error())
-		otpState := nextLoginOtpState(dto.State, payload["user_id"], payload["password_hash"], err)
-
-		c.JSON(err.HtmlCode(), gin.H{
-			"error": err.Message(),
-			"state": otpState,
-			"code":  err.Code(),
-			"name":  err.Nickname(),
-		})
-		return
-	}
-
-	if err == auth.ErrLoginRateLimited || err == auth.ErrUserOtpRateLimited {
-		nextLoginOtpState(dto.State, payload["user_id"], payload["password_hash"], err)
+	if err == auth.ErrInvalidState || err == auth.ErrUserBanned || err == auth.ErrUserNotActivated || err == auth.ErrUserOtpRateLimited {
 		errors.ReturnWithError(c, err)
 		return
 	}
 
 	if err != nil {
-		nextLoginOtpState(dto.State, payload["user_id"], payload["password_hash"], err)
 		c.Error(err.Error())
 		panic(err)
 	}
 
-	nextLoginOtpState(dto.State, payload["user_id"], payload["password_hash"], nil)
 	writeSessionTokenResponse(c, token)
 }
 
-func isLoginTotpClientOtpError(err *errors.RstError) bool {
-	return err == auth.ErrUserOtpWrong || err == auth.ErrUserOtpMissing
+// writeOtpStateError answers with the state to send the TOTP code with.
+func writeOtpStateError(c *gin.Context, err *errors.RstError, state string) {
+	c.JSON(err.HtmlCode(), gin.H{
+		"error": err.Message(),
+		"code":  err.Code(),
+		"name":  err.Nickname(),
+		"state": state,
+	})
 }
 
 func refreshToken(c *gin.Context) {

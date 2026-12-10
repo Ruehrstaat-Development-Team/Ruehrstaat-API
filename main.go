@@ -138,6 +138,10 @@ func setup() (*octanox.Instance, error) {
 		return nil, err
 	}
 
+	if err := runStartupPhase("credentials", initializeCredentials); err != nil {
+		return nil, err
+	}
+
 	// Live logistics updates reach every API instance through Redis.
 	logistics.StartBridge(context.Background())
 	// Pages showing a jumping carrier learn of its departure even when nobody uploads it.
@@ -200,6 +204,17 @@ func setup() (*octanox.Instance, error) {
 
 	log.Println("Startup phase complete: http server")
 	return app, nil
+}
+
+// initializeCredentials sets up password login and TOTP on Redis. New TOTP secrets are always
+// encrypted: without a 32-byte OTP_ENC_KEY (or OTP_ENC_KEY_V2 next to a shorter one) the API
+// does not start.
+func initializeCredentials() error {
+	otpSecrets, err := nox.NewOTPSecretBox()
+	if err != nil {
+		return err
+	}
+	return auth.InitializeCredentials(otpSecrets, nox.NewRedisRateLimiter(cache.Redis), nox.NewRedisReplayGuard(cache.Redis), nox.NewStateStore(cache.Redis), nox.Audit)
 }
 
 func runStartupPhase(name string, fn func() error) error {

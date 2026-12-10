@@ -47,7 +47,7 @@ func adminCreateUser(c *gin.Context) {
 	}
 
 	err := auth.Register(c, body.Email, body.Password, body.CmdrName, *body.IsAdmin)
-	if err == auth.ErrInvalidEmail || err == auth.ErrCmdrNameRequired {
+	if err == auth.ErrInvalidEmail || err == auth.ErrCmdrNameRequired || err == auth.ErrPasswordTooWeak {
 		errors.ReturnWithError(c, err)
 		return
 	} else if err == auth.ErrEmailTaken {

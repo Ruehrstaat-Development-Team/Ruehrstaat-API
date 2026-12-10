@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"ruehrstaat-backend/auth"
 	"ruehrstaat-backend/util"
 
 	noxauth "github.com/sevenitynet/octanox/auth"
@@ -18,6 +17,11 @@ func TestSecretBoxReadsExistingValues(t *testing.T) {
 	key32 := "abcdefghijklmnopqrstuvwxyz012345"
 	otherKey32 := base64.StdEncoding.EncodeToString([]byte("ZYXWVUTSRQPONMLKJIHGFEDCBA987654"))
 
+	// TOTP secrets as the removed auth.OtpEncryptString stored them.
+	legacyOTP := func(stored string) func(string) (string, error) {
+		return func(string) (string, error) { return stored, nil }
+	}
+
 	tests := []struct {
 		name       string
 		legacyEnv  string
@@ -27,8 +31,8 @@ func TestSecretBoxReadsExistingValues(t *testing.T) {
 		newBox     func() (*noxauth.SecretBox, error)
 		prefix     string
 	}{
-		{"otp with a 32-byte key", "OTP_ENC_KEY", key32, "", auth.OtpEncryptString, NewOTPSecretBox, "enc:"},
-		{"otp with a 24-byte key and a new primary", "OTP_ENC_KEY", key24, otherKey32, auth.OtpEncryptString, NewOTPSecretBox, "enc:"},
+		{"otp with a 32-byte key", "OTP_ENC_KEY", key32, "", legacyOTP("enc:r7nC62dzP7p9XPDQbNwiWMwWr/oH54tANUKJOy/bW1go5SwyQtGS8U/syi4="), NewOTPSecretBox, "enc:"},
+		{"otp with a 24-byte key and a new primary", "OTP_ENC_KEY", key24, otherKey32, legacyOTP("enc:LuuxGhdrB2ui4oyl9alO8e2CIkzX0MvXhLyR0+UM2hBhEvhS4PTouJMWbjA="), NewOTPSecretBox, "enc:"},
 		{"fido with a 32-byte key", "FIDO_ENC_KEY", key32, "", util.FidoEncryptString, NewFIDOSecretBox, "fenc:"},
 		{"fido with a 16-byte key and a new primary", "FIDO_ENC_KEY", key16, key32, util.FidoEncryptString, NewFIDOSecretBox, "fenc:"},
 	}

@@ -7,15 +7,15 @@ import (
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/logging"
-	"ruehrstaat-backend/services/user_service"
-	"ruehrstaat-backend/util"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/lib/pq"
-	"github.com/pquerna/otp/totp"
 	"gorm.io/gorm"
 )
+
+func logTotpFailure(c *gin.Context, user *entities.User, action string, reason string) {
+	logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.Event2FAFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: reason, Details: map[string]any{"action": action}})
+}
 
 func beginTotp(c *gin.Context) {
 	user, _, authErr := auth.RequireFreshBrowserSession(c)
@@ -25,42 +25,24 @@ func beginTotp(c *gin.Context) {
 		return
 	}
 
-	key, err := totp.Generate(totp.GenerateOpts{
-		Issuer:      "Ruehrstaat-Squadron",
-		AccountName: user.Email,
-	})
+	if user.OtpActive {
+		logTotpFailure(c, user, "begin_totp", "already_enabled")
+		errors.ReturnWithError(c, auth.ErrOTPAlreadySet)
+		return
+	}
+
+	url, err := auth.BeginTOTPEnrollment(c.Request.Context(), user)
+	if err == auth.ErrOTPAlreadySet {
+		logTotpFailure(c, user, "begin_totp", "already_enabled")
+		errors.ReturnWithError(c, err)
+		return
+	}
 	if err != nil {
-		c.Error(err)
+		c.Error(err.Error())
 		panic(err)
 	}
 
-	secret := key.Secret()
-	encryptedSecret, err := auth.OtpEncryptString(secret)
-	if err != nil {
-		c.Error(err)
-		panic(err)
-	}
-
-	if err := user_service.WithLockedUser(c.Request.Context(), db.DB, user.ID, func(tx *gorm.DB, lockedUser *entities.User) error {
-		if lockedUser.OtpActive {
-			return auth.ErrOTPAlreadySet.Error()
-		}
-		lockedUser.OtpSecret = &encryptedSecret
-		lockedUser.OtpActive = true
-		user.OtpSecret = &encryptedSecret
-		user.OtpActive = true
-		return user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, "OtpSecret", "OtpActive")
-	}); err != nil {
-		if err.Error() == auth.ErrOTPAlreadySet.String() {
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.Event2FAFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "already_enabled", Details: map[string]any{"action": "begin_totp"}})
-			errors.ReturnWithError(c, auth.ErrOTPAlreadySet)
-			return
-		}
-		c.Error(err)
-		panic(err)
-	}
-
-	c.JSON(200, gin.H{"url": key.String()})
+	c.JSON(200, gin.H{"url": url})
 }
 
 func verifyTotp(c *gin.Context) {
@@ -80,82 +62,36 @@ func verifyTotp(c *gin.Context) {
 		return
 	}
 
-	plainCodes, storedCodes := generateRecoveryCodes(10)
-	err := user_service.WithLockedUser(c.Request.Context(), db.DB, user.ID, func(tx *gorm.DB, lockedUser *entities.User) error {
-		if !lockedUser.OtpActive {
-			return auth.ErrOTPIsNotSet.Error()
-		}
-		if lockedUser.OtpVerified {
-			return auth.ErrOTPAlreadyVerified.Error()
-		}
-		if lockedUser.OtpSecret == nil {
-			return auth.ErrInvalidOTPCode.Error()
-		}
-
-		plainSecret := *lockedUser.OtpSecret
-		if dec, err := auth.OtpDecryptString(plainSecret); err == nil {
-			plainSecret = dec
-		} else {
-			plainSecret = ""
-		}
-		if !totp.Validate(dto.Code, plainSecret) {
-			return auth.ErrInvalidOTPCode.Error()
-		}
-
-		lockedUser.OtpVerified = true
-		lockedUser.OtpBackupCodes = storedCodes
-		user.OtpVerified = true
-		user.OtpBackupCodes = storedCodes
-		return user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, "OtpVerified", "OtpBackupCodes")
-	})
-	if err != nil {
-		switch err.Error() {
-		case auth.ErrOTPIsNotSet.String():
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.Event2FAFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "not_enabled", Details: map[string]any{"action": "verify_totp"}})
-			errors.ReturnWithError(c, auth.ErrOTPIsNotSet)
-			return
-		case auth.ErrOTPAlreadyVerified.String():
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.Event2FAFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "already_verified", Details: map[string]any{"action": "verify_totp"}})
-			errors.ReturnWithError(c, auth.ErrOTPAlreadyVerified)
-			return
-		case auth.ErrInvalidOTPCode.String():
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.Event2FAFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "invalid_otp", Details: map[string]any{"action": "verify_totp"}})
-			errors.ReturnWithError(c, auth.ErrInvalidOTPCode)
-			return
-		default:
-			c.Error(err)
-			panic(err)
-		}
+	codes, err := auth.VerifyTOTPEnrollment(c, user, dto.Code)
+	switch err {
+	case nil:
+	case auth.ErrOTPIsNotSet:
+		logTotpFailure(c, user, "verify_totp", "not_enabled")
+		errors.ReturnWithError(c, err)
+		return
+	case auth.ErrOTPAlreadyVerified:
+		logTotpFailure(c, user, "verify_totp", "already_verified")
+		errors.ReturnWithError(c, err)
+		return
+	case auth.ErrInvalidOTPCode:
+		logTotpFailure(c, user, "verify_totp", "invalid_otp")
+		errors.ReturnWithError(c, err)
+		return
+	case auth.ErrUserOtpRateLimited:
+		logTotpFailure(c, user, "verify_totp", "otp_rate_limited")
+		errors.ReturnWithError(c, err)
+		return
+	default:
+		c.Error(err.Error())
+		panic(err)
 	}
 
 	logging.Log2FAEnabled(user.ID, user.Email, c.ClientIP())
 
 	c.JSON(200, gin.H{
 		"message": "TOTP verified successfully",
-		"codes":   plainCodes,
+		"codes":   codes,
 	})
-}
-
-func generateRecoveryCodes(count int) ([]string, pq.StringArray) {
-	plainCodes := make([]string, count)
-	storedCodes := make(pq.StringArray, count)
-
-	for i := 0; i < count; i++ {
-		code, err := util.GenerateRandomString(8)
-		if err != nil {
-			panic(err)
-		}
-
-		storedCode, err := auth.OtpEncryptString(code)
-		if err != nil {
-			panic(err)
-		}
-
-		plainCodes[i] = code
-		storedCodes[i] = storedCode
-	}
-
-	return plainCodes, storedCodes
 }
 
 func disableTotp(c *gin.Context) {
@@ -175,64 +111,35 @@ func disableTotp(c *gin.Context) {
 		return
 	}
 
-	err := user_service.WithLockedUser(c.Request.Context(), db.DB, user.ID, func(tx *gorm.DB, lockedUser *entities.User) error {
-		if !lockedUser.OtpActive {
-			return auth.ErrOTPIsNotSet.Error()
-		}
-		if !lockedUser.OtpVerified {
-			return auth.ErrOTPIsNotVerified.Error()
-		}
-		if err := auth.CheckOtpRateLimit(c.Request.Context(), lockedUser.ID.String()); err != nil {
-			return err.Error()
-		}
-
-		plainSecret := ""
-		if lockedUser.OtpSecret != nil {
-			if dec, err := auth.OtpDecryptString(*lockedUser.OtpSecret); err == nil {
-				plainSecret = dec
-			}
-		}
-
-		if !totp.Validate(dto.Code, plainSecret) && !auth.ConsumeBackupCodeFromUser(lockedUser, dto.Code) {
-			return auth.ErrInvalidOTPCode.Error()
-		}
-
-		lockedUser.OtpActive = false
-		lockedUser.OtpVerified = false
-		lockedUser.OtpSecret = nil
-		lockedUser.OtpBackupCodes = pq.StringArray{}
-		user.OtpActive = false
-		user.OtpVerified = false
-		user.OtpSecret = nil
-		user.OtpBackupCodes = pq.StringArray{}
-		return user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, "OtpActive", "OtpVerified", "OtpSecret", "OtpBackupCodes")
-	})
-	if err != nil {
-		switch err.Error() {
-		case auth.ErrOTPIsNotSet.String():
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.Event2FAFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "not_enabled", Details: map[string]any{"action": "disable_totp"}})
-			errors.ReturnWithError(c, auth.ErrOTPIsNotSet)
-			return
-		case auth.ErrOTPIsNotVerified.String():
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.Event2FAFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "not_verified", Details: map[string]any{"action": "disable_totp"}})
-			errors.ReturnWithError(c, auth.ErrOTPIsNotVerified)
-			return
-		case auth.ErrInvalidOTPCode.String():
-			auth.IncrementOtpFailedAttempt(c.Request.Context(), user.ID.String())
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.Event2FAFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "invalid_otp", Details: map[string]any{"action": "disable_totp"}})
-			logging.Log2FAFailed(user.ID, user.Email, c.ClientIP(), "invalid_otp")
-			errors.ReturnWithError(c, auth.ErrInvalidOTPCode)
-			return
-		case auth.ErrUserOtpRateLimited.String():
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.Event2FAFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "otp_rate_limited", Details: map[string]any{"action": "disable_totp"}})
-			errors.ReturnWithError(c, auth.ErrUserOtpRateLimited)
-			return
-		default:
-			c.Error(err)
-			panic(err)
-		}
+	if !user.OtpActive {
+		logTotpFailure(c, user, "disable_totp", "not_enabled")
+		errors.ReturnWithError(c, auth.ErrOTPIsNotSet)
+		return
 	}
-	auth.ResetOtpFailedAttempts(c.Request.Context(), user.ID.String())
+	if !user.OtpVerified {
+		logTotpFailure(c, user, "disable_totp", "not_verified")
+		errors.ReturnWithError(c, auth.ErrOTPIsNotVerified)
+		return
+	}
+
+	switch err := auth.DisableTOTP(c, user, dto.Code); err {
+	case nil:
+	case auth.ErrOTPIsNotSet:
+		logTotpFailure(c, user, "disable_totp", "not_enabled")
+		errors.ReturnWithError(c, err)
+		return
+	case auth.ErrInvalidOTPCode:
+		logTotpFailure(c, user, "disable_totp", "invalid_otp")
+		errors.ReturnWithError(c, err)
+		return
+	case auth.ErrUserOtpRateLimited:
+		logTotpFailure(c, user, "disable_totp", "otp_rate_limited")
+		errors.ReturnWithError(c, err)
+		return
+	default:
+		c.Error(err.Error())
+		panic(err)
+	}
 	logging.Log2FADisabled(user.ID, user.Email, c.ClientIP())
 
 	c.JSON(200, gin.H{"message": "TOTP disabled successfully"})
@@ -246,54 +153,35 @@ func requestUrlForVerification(c *gin.Context) {
 		return
 	}
 
-	key, err := totp.Generate(totp.GenerateOpts{
-		Issuer:      "Ruehrstaat-Squadron",
-		AccountName: user.Email,
-	})
+	if !user.OtpActive {
+		logTotpFailure(c, user, "request_totp_url", "not_enabled")
+		errors.ReturnWithError(c, auth.ErrOTPIsNotSet)
+		return
+	}
+	if user.OtpVerified {
+		logTotpFailure(c, user, "request_totp_url", "already_verified")
+		errors.ReturnWithError(c, auth.ErrOTPAlreadyVerified)
+		return
+	}
+
+	// A new secret: the pending one is not shown again.
+	url, err := auth.BeginTOTPEnrollment(c.Request.Context(), user)
+	if err == auth.ErrOTPAlreadySet {
+		logTotpFailure(c, user, "request_totp_url", "already_verified")
+		errors.ReturnWithError(c, auth.ErrOTPAlreadyVerified)
+		return
+	}
 	if err != nil {
-		c.Error(err)
+		c.Error(err.Error())
 		panic(err)
 	}
 
-	secret := key.Secret()
-	encryptedSecret, err := auth.OtpEncryptString(secret)
-	if err != nil {
-		c.Error(err)
-		panic(err)
-	}
-
-	if err := user_service.WithLockedUser(c.Request.Context(), db.DB, user.ID, func(tx *gorm.DB, lockedUser *entities.User) error {
-		if !lockedUser.OtpActive {
-			return auth.ErrOTPIsNotSet.Error()
-		}
-		if lockedUser.OtpVerified {
-			return auth.ErrOTPAlreadyVerified.Error()
-		}
-		lockedUser.OtpSecret = &encryptedSecret
-		lockedUser.OtpActive = true
-		user.OtpSecret = &encryptedSecret
-		user.OtpActive = true
-		return user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, "OtpSecret", "OtpActive")
-	}); err != nil {
-		if err.Error() == auth.ErrOTPIsNotSet.String() {
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.Event2FAFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "not_enabled", Details: map[string]any{"action": "request_totp_url"}})
-			errors.ReturnWithError(c, auth.ErrOTPIsNotSet)
-			return
-		}
-		if err.Error() == auth.ErrOTPAlreadyVerified.String() {
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.Event2FAFailed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), Success: false, ErrorReason: "already_verified", Details: map[string]any{"action": "request_totp_url"}})
-			errors.ReturnWithError(c, auth.ErrOTPAlreadyVerified)
-			return
-		}
-		c.Error(err)
-		panic(err)
-	}
-
-	c.JSON(200, gin.H{"url": key.String()})
+	c.JSON(200, gin.H{"url": url})
 }
 
 func removeTotp(c *gin.Context) {
-	if _, _, authErr := auth.RequireFreshAdminSession(c); authErr != nil {
+	admin, _, authErr := auth.RequireFreshAdminSession(c)
+	if authErr != nil {
 		errors.ReturnWithError(c, authErr)
 		return
 	}
@@ -304,31 +192,26 @@ func removeTotp(c *gin.Context) {
 		return
 	}
 
-	var userEmail string
-	if err := user_service.WithLockedUser(c.Request.Context(), db.DB, userID, func(tx *gorm.DB, lockedUser *entities.User) error {
-		userEmail = lockedUser.Email
-		if !lockedUser.OtpActive {
-			return auth.ErrOTPIsNotSet.Error()
-		}
-		lockedUser.OtpActive = false
-		lockedUser.OtpVerified = false
-		lockedUser.OtpSecret = nil
-		lockedUser.OtpBackupCodes = pq.StringArray{} // the column is NOT NULL
-		return user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, "OtpActive", "OtpVerified", "OtpSecret", "OtpBackupCodes")
-	}); err != nil {
+	user := &entities.User{}
+	if err := db.DB.WithContext(c.Request.Context()).Where("id = ?", userID).First(user).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
 			errors.ReturnWithError(c, auth.ErrUserNotFound)
-			return
-		}
-		if err.Error() == auth.ErrOTPIsNotSet.String() {
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.Event2FAFailed, UserID: &userID, Email: userEmail, IPAddress: c.ClientIP(), Success: false, ErrorReason: "not_enabled", Details: map[string]any{"action": "admin_remove_totp"}})
-			errors.ReturnWithError(c, auth.ErrOTPIsNotSet)
 			return
 		}
 		c.Error(err)
 		panic(err)
 	}
-	logging.Log2FADisabled(userID, userEmail, c.ClientIP())
+
+	if rstErr := auth.RemoveTOTP(c, admin, userID); rstErr != nil {
+		if rstErr == auth.ErrOTPIsNotSet {
+			logTotpFailure(c, user, "admin_remove_totp", "not_enabled")
+			errors.ReturnWithError(c, rstErr)
+			return
+		}
+		c.Error(rstErr.Error())
+		panic(rstErr)
+	}
+	logging.Log2FADisabled(userID, user.Email, c.ClientIP())
 
 	c.JSON(200, gin.H{"message": "TOTP removed successfully"})
 }

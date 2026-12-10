@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -33,92 +32,6 @@ func TestHasRecentBrowserSessionAuthTime(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := hasRecentBrowserSessionAuthTime(tt.authTime, now); got != tt.want {
 				t.Fatalf("hasRecentBrowserSessionAuthTime() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestRateLimitIdentifierWithClientIP(t *testing.T) {
-	tests := []struct {
-		name       string
-		identifier string
-		clientIP   string
-		want       string
-	}{
-		{name: "with ipv4", identifier: "user@example.com", clientIP: "203.0.113.10", want: "user@example.com|ip:203.0.113.10"},
-		{name: "trims and normalizes ipv6", identifier: "user@example.com", clientIP: " 2001:db8::1 ", want: "user@example.com|ip:2001:db8::1"},
-		{name: "falls back when ip missing", identifier: "user@example.com", clientIP: "", want: "user@example.com|ip:unknown"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := rateLimitIdentifierWithClientIP(tt.identifier, tt.clientIP); got != tt.want {
-				t.Fatalf("rateLimitIdentifierWithClientIP() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestPasswordResetRequestRateLimitCountsRequestsWithoutReset(t *testing.T) {
-	cleanup := setupAuthTestRedis(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	email := "user@example.com"
-	clientIP := "203.0.113.10"
-
-	for i := 0; i < PasswordResetRequestMaxAttempts; i++ {
-		if err := CheckAndIncrementPasswordResetRequestRateLimit(ctx, email, clientIP); err != nil {
-			t.Fatalf("request %d error = %v, want nil", i+1, err)
-		}
-	}
-
-	if err := CheckAndIncrementPasswordResetRequestRateLimit(ctx, email, clientIP); err != ErrPasswordResetRateLimited {
-		t.Fatalf("CheckAndIncrementPasswordResetRequestRateLimit() after max requests = %v, want %v", err, ErrPasswordResetRateLimited)
-	}
-}
-
-func TestPasswordResetRequestRateLimitNormalizesEmail(t *testing.T) {
-	cleanup := setupAuthTestRedis(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	clientIP := "203.0.113.10"
-	variants := []string{
-		"User@Example.com",
-		" user@example.com ",
-		"USER@example.com",
-		" user@EXAMPLE.com ",
-	}
-
-	for i := 0; i < len(variants)-1; i++ {
-		if err := CheckAndIncrementPasswordResetRequestRateLimit(ctx, variants[i], clientIP); err != nil {
-			t.Fatalf("variant %d error = %v, want nil", i+1, err)
-		}
-	}
-
-	if err := CheckAndIncrementPasswordResetRequestRateLimit(ctx, variants[len(variants)-1], clientIP); err != ErrPasswordResetRateLimited {
-		t.Fatalf("CheckAndIncrementPasswordResetRequestRateLimit() with normalized variant = %v, want %v", err, ErrPasswordResetRateLimited)
-	}
-}
-
-func TestLoginOtpPasswordBindingMatches(t *testing.T) {
-	tests := []struct {
-		name         string
-		user         *entities.User
-		passwordHash string
-		want         bool
-	}{
-		{name: "matching hash", user: &entities.User{Password: "hash-1"}, passwordHash: "hash-1", want: true},
-		{name: "missing hash", user: &entities.User{Password: "hash-1"}, passwordHash: "", want: false},
-		{name: "changed password", user: &entities.User{Password: "hash-2"}, passwordHash: "hash-1", want: false},
-		{name: "missing user", user: nil, passwordHash: "hash-1", want: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := loginOtpPasswordBindingMatches(tt.user, tt.passwordHash); got != tt.want {
-				t.Fatalf("loginOtpPasswordBindingMatches() = %v, want %v", got, tt.want)
 			}
 		})
 	}

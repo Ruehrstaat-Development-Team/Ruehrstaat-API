@@ -2,13 +2,14 @@ package auth
 
 import (
 	"context"
-	"net"
+	stdErrors "errors"
+	"fmt"
+	"os"
 	"ruehrstaat-backend/cache"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
 	"ruehrstaat-backend/logging"
-	"ruehrstaat-backend/services/user_service"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,41 +18,31 @@ import (
 	"github.com/getsentry/sentry-go"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/pquerna/otp/totp"
 	noxauth "github.com/sevenitynet/octanox/auth"
-	"golang.org/x/crypto/bcrypt"
+	"github.com/sevenitynet/octanox/auth/totp"
 	"gorm.io/gorm"
 )
 
-const failedAttemptCounterTTL = time.Hour
 const FreshBrowserSessionMaxAge = 15 * time.Minute
 const RefreshReplayRaceGracePeriod = 5 * time.Second
 
+// The check-then-increment limiter below is left only for quick and passive login, which move to
+// octanox's device flow next; everything else uses the rateLimit budgets in ratelimit.go.
+const failedAttemptCounterTTL = time.Hour
+
 const (
-	OTPMaxAttempts                    = 5
-	OTPBlockDuration                  = 15 * time.Minute
-	OTPKeyPrefix                      = "rate:otp:"
-	LoginMaxAttempts                  = 5
-	LoginBlockDuration                = 30 * time.Minute
-	LoginKeyPrefix                    = "rate:login:"
-	PasswordResetRequestMaxAttempts   = 3
-	PasswordResetRequestBlockDuration = time.Hour
-	PasswordResetRequestKeyPrefix     = "rate:password-reset:request:"
-	RegisterMaxAttempts               = 3
-	RegisterBlockDuration             = 2 * time.Hour
-	RegisterKeyPrefix                 = "rate:register:"
-	QuickLoginRequestMaxAttempts      = 10
-	QuickLoginRequestBlockDuration    = 15 * time.Minute
-	QuickLoginRequestKeyPrefix        = "rate:quicklogin:request:"
-	QuickLoginMaxAttempts             = 5
-	QuickLoginBlockDuration           = 15 * time.Minute
-	QuickLoginKeyPrefix               = "rate:quicklogin:"
-	PassiveLoginRequestMaxAttempts    = 10
-	PassiveLoginRequestBlockDuration  = 15 * time.Minute
-	PassiveLoginRequestKeyPrefix      = "rate:passivelogin:request:"
-	PassiveLoginMaxAttempts           = 5
-	PassiveLoginBlockDuration         = 15 * time.Minute
-	PassiveLoginKeyPrefix             = "rate:passivelogin:"
+	QuickLoginRequestMaxAttempts     = 10
+	QuickLoginRequestBlockDuration   = 15 * time.Minute
+	QuickLoginRequestKeyPrefix       = "rate:quicklogin:request:"
+	QuickLoginMaxAttempts            = 5
+	QuickLoginBlockDuration          = 15 * time.Minute
+	QuickLoginKeyPrefix              = "rate:quicklogin:"
+	PassiveLoginRequestMaxAttempts   = 10
+	PassiveLoginRequestBlockDuration = 15 * time.Minute
+	PassiveLoginRequestKeyPrefix     = "rate:passivelogin:request:"
+	PassiveLoginMaxAttempts          = 5
+	PassiveLoginBlockDuration        = 15 * time.Minute
+	PassiveLoginKeyPrefix            = "rate:passivelogin:"
 )
 
 func CheckUserLoginAllowance(user *entities.User) *errors.RstError {
@@ -66,196 +57,158 @@ func CheckUserLoginAllowance(user *entities.User) *errors.RstError {
 	return nil
 }
 
-// Tries to login a user with the given email and password.
-// Returns a token pair if successful, otherwise an error.
-func Login(c *gin.Context, email string, password string, otp *string) (*TokenPair, *entities.User, *errors.RstError) {
-	email = NormalizeEmail(email)
-	if err := checkLoginRateLimit(c.Request.Context(), email, c.ClientIP()); err != nil {
-		logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventLoginRateLimited, Email: email, IPAddress: c.ClientIP(), UserAgent: c.Request.UserAgent(), Success: false, ErrorReason: "rate_limited"})
-		return nil, nil, err
+// loginPipeline finishes password logins: account checks, the TOTP step and the session.
+// Set by InitializeCredentials.
+var loginPipeline *noxauth.Pipeline
+
+// InitializeCredentials sets up password login and TOTP on the shared adapters. It needs the
+// session manager, so it runs after InitializeSessions. TOTP_BACKUP_PEPPER (optional, at least
+// 32 bytes) binds new backup code hashes to the server.
+func InitializeCredentials(secrets *noxauth.SecretBox, rateLimiter noxauth.RateLimiter, replay totp.ReplayGuard, states noxauth.OAuthStateStore, audit noxauth.AuditSink) error {
+	pepper := []byte(os.Getenv("TOTP_BACKUP_PEPPER"))
+	if len(pepper) == 0 {
+		authLog.Println("Warning: TOTP_BACKUP_PEPPER is not set; new backup codes are hashed without a server-side pepper")
 	}
-
-	user := &entities.User{}
-
-	if err := FindUniqueUserByEmail(c.Request.Context(), email, user); err != nil {
-		incrementLoginFailedAttempt(c.Request.Context(), email, c.ClientIP())
-		if err == ErrEmailAmbiguous {
-			logging.LogLoginFailed(email, c.ClientIP(), c.Request.UserAgent(), "ambiguous_email")
-			return nil, nil, ErrInvalidCredentials
-		}
-		logging.LogLoginFailed(email, c.ClientIP(), c.Request.UserAgent(), "user_not_found")
-		return nil, nil, ErrUserNotFound
-	}
-
-	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password)); err != nil {
-		incrementLoginFailedAttempt(c.Request.Context(), email, c.ClientIP())
-		logging.LogLoginFailed(email, c.ClientIP(), c.Request.UserAgent(), "invalid_password")
-		return nil, nil, ErrInvalidCredentials
-	}
-
-	if currentCost, err := bcrypt.Cost([]byte(user.Password)); err == nil && currentCost < BcryptCost {
-		if newHash, err := bcrypt.GenerateFromPassword([]byte(password), BcryptCost); err == nil {
-			previousHash := user.Password
-			user.Password = string(newHash)
-			_ = user_service.WithLockedUser(c.Request.Context(), db.DB, user.ID, func(tx *gorm.DB, lockedUser *entities.User) error {
-				if lockedUser.Password != previousHash {
-					return nil
-				}
-				lockedUser.Password = user.Password
-				return user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, "Password")
-			})
-		}
-	}
-
-	if err := CheckUserLoginAllowance(user); err != nil {
-		return nil, user, err
-	}
-
-	if user.HasTwoFactor() {
-		if otp == nil || len(*otp) < 6 || len(*otp) > 8 {
-			return nil, user, ErrUserOtpMissing
-		}
-
-		if err := checkOtpRateLimit(c.Request.Context(), user.ID.String()); err != nil {
-			return nil, user, err
-		}
-
-		plainSecret := ""
-		if user.OtpSecret != nil {
-			if dec, err := OtpDecryptString(*user.OtpSecret); err == nil {
-				plainSecret = dec
-			}
-		}
-
-		if plainSecret == "" || !totp.Validate(*otp, plainSecret) {
-			if err := TryBackupCodes(c, user, otp); err != nil {
-				incrementOtpFailedAttempt(c.Request.Context(), user.ID.String())
-				logging.Log2FAFailed(user.ID, email, c.ClientIP(), "invalid_otp")
-				return nil, user, err
-			}
-			logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.Event2FABackupCodeUsed, UserID: &user.ID, Email: email, IPAddress: c.ClientIP(), UserAgent: c.Request.UserAgent(), Success: true})
-		}
-
-		resetOtpFailedAttempts(c.Request.Context(), user.ID.String())
-	}
-
-	tokenPair, err := CreateTokenPairForUser(c, user)
+	service, err := totp.NewService(totp.Config{
+		Issuer:           "Ruehrstaat-Squadron",
+		SecretBox:        secrets,
+		Store:            totpStore{},
+		ReplayGuard:      replay,
+		BackupCodePepper: pepper,
+		RateLimiter:      rateLimiter,
+		RatePolicy:       mfaLimit.policy,
+	})
 	if err != nil {
-		return nil, user, err
+		return fmt.Errorf("totp service: %w", err)
 	}
-
-	resetLoginFailedAttempts(c.Request.Context(), email, c.ClientIP())
-	logging.LogLoginSuccess(user.ID, email, c.ClientIP(), c.Request.UserAgent())
-	return tokenPair, user, nil
-}
-
-func CompleteLoginWithOTP(c *gin.Context, userID string, passwordHash string, otp string) (*TokenPair, *entities.User, *errors.RstError) {
-	parsedUserID, parseErr := uuid.Parse(userID)
-	if parseErr != nil {
-		return nil, nil, ErrInvalidState
-	}
-
-	user := &entities.User{}
-	if err := db.DB.WithContext(c.Request.Context()).Where("id = ?", parsedUserID).First(user).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return nil, nil, ErrUserNotFound
-		}
-		return nil, nil, errors.NewDBErrorFromError(err)
-	}
-	if !loginOtpPasswordBindingMatches(user, passwordHash) {
-		return nil, user, ErrInvalidState
-	}
-
-	if err := CheckUserLoginAllowance(user); err != nil {
-		return nil, user, err
-	}
-	if !user.HasTwoFactor() {
-		return nil, user, ErrInvalidCredentials
-	}
-	if len(otp) < 6 || len(otp) > 8 {
-		return nil, user, ErrUserOtpMissing
-	}
-	if err := checkOtpRateLimit(c.Request.Context(), user.ID.String()); err != nil {
-		return nil, user, err
-	}
-
-	plainSecret := ""
-	if user.OtpSecret != nil {
-		if dec, err := OtpDecryptString(*user.OtpSecret); err == nil {
-			plainSecret = dec
-		}
-	}
-
-	if plainSecret == "" || !totp.Validate(otp, plainSecret) {
-		if err := TryBackupCodes(c, user, &otp); err != nil {
-			incrementOtpFailedAttempt(c.Request.Context(), user.ID.String())
-			logging.Log2FAFailed(user.ID, user.Email, c.ClientIP(), "invalid_otp")
-			return nil, user, err
-		}
-		logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.Event2FABackupCodeUsed, UserID: &user.ID, Email: user.Email, IPAddress: c.ClientIP(), UserAgent: c.Request.UserAgent(), Success: true})
-	}
-
-	resetOtpFailedAttempts(c.Request.Context(), user.ID.String())
-	tokenPair, err := CreateTokenPairForUser(c, user)
+	// MFAPolicy stays octanox's default: a password login of an account with TOTP needs a code.
+	pipeline, err := noxauth.NewPipeline(noxauth.PipelineConfig{
+		AccountPolicy:  noxauth.AccountPolicyFunc(loginAllowed),
+		MFAVerifiers:   map[string]noxauth.MFAVerifier{totpMethod: service},
+		StateStore:     states,
+		RateLimiter:    rateLimiter,
+		MFARatePolicy:  mfaLimit.policy,
+		SessionManager: sessions,
+		AuditSink:      audit,
+	})
 	if err != nil {
-		return nil, user, err
+		return fmt.Errorf("login pipeline: %w", err)
 	}
-
-	addUserToSentry(user, c)
-	logging.LogLoginSuccess(user.ID, user.Email, c.ClientIP(), c.Request.UserAgent())
-	return tokenPair, user, nil
-}
-
-func loginOtpPasswordBindingMatches(user *entities.User, passwordHash string) bool {
-	return user != nil && passwordHash != "" && user.Password == passwordHash
-}
-
-// Tries to use a backup code to do a two factor authentication.
-
-func consumeBackupCodeFromUser(user *entities.User, otp string) bool {
-	if user == nil || len(user.OtpBackupCodes) == 0 {
-		return false
-	}
-
-	removeIndex := -1
-	for i, stored := range user.OtpBackupCodes {
-		code, err := OtpDecryptString(stored)
-		if err != nil {
-			continue
-		}
-		if code == otp {
-			removeIndex = i
-			break
-		}
-	}
-
-	if removeIndex == -1 {
-		return false
-	}
-
-	user.OtpBackupCodes = append(user.OtpBackupCodes[:removeIndex], user.OtpBackupCodes[removeIndex+1:]...)
-	return true
-}
-
-func ConsumeBackupCodeFromUser(user *entities.User, otp string) bool {
-	return consumeBackupCodeFromUser(user, otp)
-}
-
-func TryBackupCodes(c *gin.Context, user *entities.User, otp *string) *errors.RstError {
-	if err := user_service.WithLockedUser(c.Request.Context(), db.DB, user.ID, func(tx *gorm.DB, lockedUser *entities.User) error {
-		if !consumeBackupCodeFromUser(lockedUser, *otp) {
-			return ErrUserOtpWrong.Error()
-		}
-		user.OtpBackupCodes = lockedUser.OtpBackupCodes
-		return user_service.SaveUserColumns(c.Request.Context(), tx, lockedUser, "OtpBackupCodes")
-	}); err != nil {
-		if err.Error() == ErrUserOtpWrong.String() {
-			return ErrUserOtpWrong
-		}
-		return errors.NewDBErrorFromError(err)
-	}
-
+	limiter, totpService, loginPipeline = rateLimiter, service, pipeline
 	return nil
+}
+
+// loginAllowed is the pipeline's account check, before the TOTP step and again after it.
+func loginAllowed(ctx context.Context, subject, _, _ string) error {
+	id, err := uuid.Parse(subject)
+	if err != nil {
+		return noxauth.ErrUnauthorized
+	}
+	user := &entities.User{}
+	if err := db.DB.WithContext(ctx).Where("id = ?", id).First(user).Error; err != nil {
+		if stdErrors.Is(err, gorm.ErrRecordNotFound) {
+			return noxauth.ErrUnauthorized
+		}
+		return fmt.Errorf("load login user: %w", err)
+	}
+	switch CheckUserLoginAllowance(user) {
+	case ErrUserNotActivated:
+		return noxauth.ErrNotActivated
+	case ErrUserBanned:
+		return noxauth.ErrBanned
+	}
+	return nil
+}
+
+// Login signs a user in with email and password. For accounts with TOTP it needs otp, or it
+// fails with ErrUserOtpMissing and returns the state for CompleteLoginWithOTP.
+func Login(c *gin.Context, email string, password string, otp *string) (*TokenPair, *entities.User, string, *errors.RstError) {
+	email = NormalizeEmail(email)
+	if err := loginIPLimit.reserve(c, clientIPKey(c)); err != nil {
+		logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventLoginRateLimited, Email: email, IPAddress: c.ClientIP(), UserAgent: c.Request.UserAgent(), Success: false, ErrorReason: "rate_limited_ip"})
+		return nil, nil, "", err
+	}
+	if err := loginAccountLimit.reserve(c, email); err != nil {
+		logging.LogSecurityEvent(logging.SecurityEvent{EventType: logging.EventLoginRateLimited, Email: email, IPAddress: c.ClientIP(), UserAgent: c.Request.UserAgent(), Success: false, ErrorReason: "rate_limited"})
+		return nil, nil, "", err
+	}
+
+	user := &entities.User{}
+	if err := FindUniqueUserByEmail(c.Request.Context(), email, user); err != nil {
+		if err != ErrUserNotFound && err != ErrEmailAmbiguous {
+			return nil, nil, "", err
+		}
+		// As slow as checking a real account's password, so the answer tells nothing about the email.
+		_, _ = passwords.Verify(password, "")
+		logging.LogLoginFailed(email, c.ClientIP(), c.Request.UserAgent(), "user_not_found")
+		return nil, nil, "", ErrInvalidCredentials
+	}
+
+	pair, state, err := loginWithPassword(c, user, password, otp)
+	if err == nil || err == ErrUserOtpMissing {
+		loginAccountLimit.reset(c, email)
+	}
+	return pair, user, state, err
+}
+
+func loginWithPassword(c *gin.Context, user *entities.User, password string, otp *string) (*TokenPair, string, *errors.RstError) {
+	ok, upgradeErr := checkPassword(c.Request.Context(), user, password)
+	if upgradeErr != nil {
+		_ = c.Error(upgradeErr)
+	}
+	if !ok {
+		logging.LogLoginFailed(user.Email, c.ClientIP(), c.Request.UserAgent(), "invalid_password")
+		return nil, "", ErrInvalidCredentials
+	}
+
+	primary := noxauth.PrimaryResult{
+		Subject:     user.ID.String(),
+		Method:      "password",
+		SessionType: entities.SessionTypeBrowser,
+		AMR:         []string{"pwd"},
+		ClientIP:    c.ClientIP(),
+		UserAgent:   c.Request.UserAgent(),
+		RefreshTTL:  browserSessionTTL,
+		MFAEnrolled: user.HasTwoFactor(),
+		MFAMethods:  []string{totpMethod},
+	}
+	if otp != nil && len(*otp) >= 6 && len(*otp) <= 8 {
+		primary.InlineMFA = &noxauth.MFAFactor{Method: totpMethod, Code: *otp}
+	}
+	outcome, err := loginPipeline.Complete(c.Request.Context(), primary)
+	if err != nil {
+		return nil, "", noxError(c, err, ErrUserOtpWrong)
+	}
+	if outcome.Status == noxauth.StatusMFARequired {
+		return nil, outcome.Challenge.ChallengeID + "." + outcome.Challenge.BindingToken, ErrUserOtpMissing
+	}
+
+	pair, rstErr := tokenPairFrom(outcome.Tokens)
+	if rstErr != nil {
+		return nil, "", rstErr
+	}
+	addUserToSentry(user, c)
+	return pair, "", nil
+}
+
+// CompleteLoginWithOTP finishes a login that Login answered with ErrUserOtpMissing. A wrong
+// code (ErrUserOtpWrong) keeps the state usable until the TOTP budget runs out.
+func CompleteLoginWithOTP(c *gin.Context, state string, code string) (*TokenPair, *errors.RstError) {
+	challengeID, bindingToken, ok := strings.Cut(state, ".")
+	if !ok {
+		return nil, ErrInvalidState
+	}
+	outcome, err := loginPipeline.VerifyPendingMFA(c.Request.Context(), noxauth.VerifyPendingMFARequest{
+		ChallengeID:  challengeID,
+		BindingToken: bindingToken,
+		Factor:       noxauth.MFAFactor{Method: totpMethod, Code: code},
+		ClientIP:     c.ClientIP(),
+		UserAgent:    c.Request.UserAgent(),
+	})
+	if err != nil {
+		return nil, noxError(c, err, ErrUserOtpWrong)
+	}
+	return tokenPairFrom(outcome.Tokens)
 }
 
 func loadAuthorizedUser(ctx *gin.Context, userID uuid.UUID) (*entities.User, *errors.RstError) {
@@ -367,80 +320,11 @@ func hasRecentBrowserSessionAuthTime(authTime time.Time, now time.Time) bool {
 	return authTime.Add(FreshBrowserSessionMaxAge).After(now)
 }
 
-func rateLimitIdentifierWithClientIP(identifier string, clientIP string) string {
-	trimmedIdentifier := strings.TrimSpace(identifier)
-	trimmedIP := strings.TrimSpace(clientIP)
-	if parsedIP := net.ParseIP(trimmedIP); parsedIP != nil {
-		trimmedIP = parsedIP.String()
-	}
-	if trimmedIP == "" {
-		trimmedIP = "unknown"
-	}
-	return trimmedIdentifier + "|ip:" + trimmedIP
-}
-
 func addUserToSentry(user *entities.User, ctx *gin.Context) {
 	hub := sentry.GetHubFromContext(ctx.Request.Context())
 	if hub != nil {
 		hub.Scope().SetUser(sentry.User{ID: user.ID.String(), Email: user.Email, IPAddress: ctx.ClientIP(), Username: user.CmdrName})
 	}
-}
-
-func checkOtpRateLimit(c context.Context, userID string) *errors.RstError {
-	return checkRateLimit(c, OTPKeyPrefix, userID, OTPMaxAttempts, OTPBlockDuration, ErrUserOtpRateLimited)
-}
-
-func CheckOtpRateLimit(c context.Context, userID string) *errors.RstError {
-	return checkOtpRateLimit(c, userID)
-}
-
-func incrementOtpFailedAttempt(c context.Context, userID string) {
-	incrementFailedAttempt(c, OTPKeyPrefix, userID, OTPMaxAttempts, OTPBlockDuration)
-}
-
-func IncrementOtpFailedAttempt(c context.Context, userID string) {
-	incrementOtpFailedAttempt(c, userID)
-}
-
-func resetOtpFailedAttempts(c context.Context, userID string) {
-	resetFailedAttempts(c, OTPKeyPrefix, userID)
-}
-
-func ResetOtpFailedAttempts(c context.Context, userID string) {
-	resetOtpFailedAttempts(c, userID)
-}
-
-func checkLoginRateLimit(c context.Context, email string, clientIP string) *errors.RstError {
-	return checkRateLimit(c, LoginKeyPrefix, rateLimitIdentifierWithClientIP(email, clientIP), LoginMaxAttempts, LoginBlockDuration, ErrLoginRateLimited)
-}
-
-func incrementLoginFailedAttempt(c context.Context, email string, clientIP string) {
-	incrementFailedAttempt(c, LoginKeyPrefix, rateLimitIdentifierWithClientIP(email, clientIP), LoginMaxAttempts, LoginBlockDuration)
-}
-
-func resetLoginFailedAttempts(c context.Context, email string, clientIP string) {
-	resetFailedAttempts(c, LoginKeyPrefix, rateLimitIdentifierWithClientIP(email, clientIP))
-}
-
-func CheckAndIncrementPasswordResetRequestRateLimit(c context.Context, email string, clientIP string) *errors.RstError {
-	email = NormalizeEmail(email)
-	if err := checkPasswordResetRequestRateLimit(c, email, clientIP); err != nil {
-		return err
-	}
-	incrementPasswordResetRequestAttempt(c, email, clientIP)
-	return nil
-}
-
-func checkPasswordResetRequestRateLimit(c context.Context, email string, clientIP string) *errors.RstError {
-	return checkRateLimit(c, PasswordResetRequestKeyPrefix, rateLimitIdentifierWithClientIP(email, clientIP), PasswordResetRequestMaxAttempts, PasswordResetRequestBlockDuration, ErrPasswordResetRateLimited)
-}
-
-func incrementPasswordResetRequestAttempt(c context.Context, email string, clientIP string) {
-	incrementFailedAttempt(c, PasswordResetRequestKeyPrefix, rateLimitIdentifierWithClientIP(email, clientIP), PasswordResetRequestMaxAttempts, PasswordResetRequestBlockDuration)
-}
-
-func checkRegistrationRateLimit(c context.Context, email string) *errors.RstError {
-	return checkRateLimit(c, RegisterKeyPrefix, email, RegisterMaxAttempts, RegisterBlockDuration, ErrRegistrationRateLimited)
 }
 
 func checkQuickLoginRateLimit(c context.Context, userID string) *errors.RstError {
@@ -459,10 +343,6 @@ func checkPassiveLoginRateLimit(c context.Context, userID string) *errors.RstErr
 	return checkRateLimit(c, PassiveLoginKeyPrefix, userID, PassiveLoginMaxAttempts, PassiveLoginBlockDuration, ErrPassiveLoginRateLimited)
 }
 
-func incrementRegistrationFailedAttempt(c context.Context, email string) {
-	incrementFailedAttempt(c, RegisterKeyPrefix, email, RegisterMaxAttempts, RegisterBlockDuration)
-}
-
 func incrementQuickLoginFailedAttempt(c context.Context, userID string) {
 	incrementFailedAttempt(c, QuickLoginKeyPrefix, userID, QuickLoginMaxAttempts, QuickLoginBlockDuration)
 }
@@ -477,10 +357,6 @@ func incrementPassiveLoginRequestAttempt(c context.Context, clientIP string) {
 
 func incrementPassiveLoginFailedAttempt(c context.Context, userID string) {
 	incrementFailedAttempt(c, PassiveLoginKeyPrefix, userID, PassiveLoginMaxAttempts, PassiveLoginBlockDuration)
-}
-
-func resetRegistrationFailedAttempts(c context.Context, email string) {
-	resetFailedAttempts(c, RegisterKeyPrefix, email)
 }
 
 func resetQuickLoginFailedAttempts(c context.Context, userID string) {
