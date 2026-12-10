@@ -9,6 +9,7 @@ import (
 	"ruehrstaat-backend/api/media"
 	"ruehrstaat-backend/api/moria"
 	"ruehrstaat-backend/api/public"
+	"ruehrstaat-backend/api/timetable"
 	"ruehrstaat-backend/api/users"
 	authpkg "ruehrstaat-backend/auth"
 
@@ -31,6 +32,7 @@ func RegisterRoutes(router *gin.RouterGroup) {
 	info.RegisterRoutes(api)
 	gallery.RegisterRoutes(api)
 	logistics.RegisterRoutes(api)
+	timetable.RegisterRoutes(api)
 }
 
 func healthCheck(c *gin.Context) {

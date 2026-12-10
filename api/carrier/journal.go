@@ -22,8 +22,9 @@ const (
 	// Journal times a little ahead of the server are clock skew, not information about the
 	// future: they are taken as now.
 	maxClockSkew = 5 * time.Minute
-	// A carrier departs about 15 minutes after the jump is scheduled.
-	maxDepartureAhead = time.Hour
+	// A carrier departs about 15 minutes after the jump is scheduled; when the game is busy
+	// the countdown runs much longer.
+	maxDepartureAhead = 6 * time.Hour
 )
 
 // journalTime limits a time the client reports to at most ahead past now. A missing time

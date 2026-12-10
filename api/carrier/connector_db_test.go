@@ -51,7 +51,8 @@ func newConnectorTest(t *testing.T) *connectorTest {
 		t.Fatal(err)
 	}
 	if err := db.DB.AutoMigrate(&entities.ConstructionSite{}, &entities.LogisticsOperation{}, &entities.OperationTarget{},
-		&entities.OperationParticipant{}, &entities.OperationCarrier{}, &entities.CarrierCargo{}, &entities.CommanderCargo{}); err != nil {
+		&entities.OperationParticipant{}, &entities.OperationCarrier{}, &entities.CarrierCargo{}, &entities.CommanderCargo{},
+		&entities.CarrierRoute{}, &entities.CarrierRouteStop{}, &entities.CarrierRouteNotice{}, &entities.CarrierJumpSample{}); err != nil {
 		t.Fatal(err)
 	}
 	// Owned by someone else: the desktop user may still report what they see.

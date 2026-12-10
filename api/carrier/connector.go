@@ -13,6 +13,7 @@ import (
 	"ruehrstaat-backend/services/carrier"
 	"ruehrstaat-backend/services/commodity"
 	"ruehrstaat-backend/services/logistics"
+	"ruehrstaat-backend/services/timetable"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -41,9 +42,14 @@ type carrierJumpDto struct {
 	MarketID string `json:"marketId" binding:"required"`
 	Type     string `json:"type" binding:"required"`
 	Body     string `json:"body" binding:"max=255"`
+	// Optional, for "jump": the target system and its id64 (CarrierJumpRequest.SystemName and
+	// SystemAddress); timetables match their stops by them.
+	System        string `json:"system" binding:"max=255"`
+	SystemAddress int64  `json:"systemAddress"`
 	// Optional, for "jump": when the carrier departs (CarrierJumpRequest.DepartureTime).
 	DepartureTime *time.Time `json:"departureTime"`
-	// Optional, for "cancel": when the jump was cancelled.
+	// Optional: for "jump" when it was plotted (the journal line's time), for "cancel" when
+	// the jump was cancelled.
 	Timestamp *time.Time `json:"timestamp"`
 }
 
@@ -71,18 +77,37 @@ func carrierJump(c *gin.Context) {
 	}
 
 	// "jump": the carrier is at the target from its departure on, the old location goes to the
-	// history. "cancel": back to the last location in the history.
+	// history. "cancel": back to the last location in the history. Either moves the carrier's
+	// timetable, and a jump's countdown is a sample for predicting jump times.
 	now := time.Now()
 	var outcome string
-	ok = writeCarrier(c, cr.ID, func(cr *entities.Carrier) []string {
+	ok = writeCarrierTx(c, cr.ID, func(tx *gorm.DB, cr *entities.Carrier) ([]string, error) {
+		var err error
 		if dto.Type == CarrierJumpTypePlotted {
-			outcome = scheduleJump(cr, journalTime(dto.DepartureTime, now, maxDepartureAhead), dto.Body)
+			departs := journalTime(dto.DepartureTime, now, maxDepartureAhead)
+			outcome = scheduleJump(cr, departs, dto.Body)
+			jump := timetable.Jump{System: dto.System, SystemAddress: dto.SystemAddress, Body: dto.Body, DepartsAt: departs}
+			if dto.Timestamp != nil && dto.DepartureTime != nil && !dto.DepartureTime.After(now.Add(maxDepartureAhead)) {
+				requested := journalTime(dto.Timestamp, now, maxClockSkew)
+				jump.RequestedAt = &requested
+			}
+			if outcome == outcomeChanged {
+				_, err = timetable.ApplyJump(tx, cr.ID, jump, now)
+			} else if jump.RequestedAt != nil {
+				_, _, err = timetable.RecordJump(tx, cr.ID, *jump.RequestedAt, departs)
+			}
 		} else {
 			outcome = cancelJump(cr, dto.Timestamp, now)
+			if outcome == outcomeChanged && cr.LocationSince != nil {
+				_, err = timetable.ApplyCancel(tx, cr.ID, *cr.LocationSince, now)
+			}
 		}
-		return columnsIf(outcome == outcomeChanged, locationColumns)
+		return columnsIf(outcome == outcomeChanged, locationColumns), err
 	})
 	if ok {
+		if outcome == outcomeChanged {
+			timetable.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
+		}
 		c.JSON(200, gin.H{"success": true, "location": outcome})
 	}
 }
@@ -114,12 +139,14 @@ func carrierSeen(c *gin.Context) {
 		return
 	}
 
-	at := journalTime(dto.Timestamp, time.Now(), maxClockSkew)
+	now := time.Now()
+	at := journalTime(dto.Timestamp, now, maxClockSkew)
 	result := gin.H{"success": true}
-	ok = writeCarrier(c, cr.ID, func(cr *entities.Carrier) []string {
+	var location string
+	ok = writeCarrierTx(c, cr.ID, func(tx *gorm.DB, cr *entities.Carrier) ([]string, error) {
 		// Saved even when nothing changed: the journal times move on.
 		var columns []string
-		location := seeLocation(cr, at, dto.System, dto.Body)
+		location = seeLocation(cr, at, dto.System, dto.Body)
 		result["location"] = location
 		columns = append(columns, columnsIf(location != outcomeOutdated, locationColumns)...)
 		if dto.Services != nil {
@@ -127,9 +154,17 @@ func carrierSeen(c *gin.Context) {
 			result["services"] = services
 			columns = append(columns, columnsIf(services != outcomeOutdated, servicesColumns)...)
 		}
-		return columns
+		// Seen further along its timetable than the jumps on record.
+		var err error
+		if location == outcomeChanged {
+			_, err = timetable.ApplySighting(tx, cr.ID, dto.System, at, now)
+		}
+		return columns, err
 	})
 	if ok {
+		if location == outcomeChanged {
+			timetable.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
+		}
 		c.JSON(200, result)
 	}
 }

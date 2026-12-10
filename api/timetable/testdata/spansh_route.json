@@ -1,0 +1,161 @@
+{
+ "created_at": "2026-12-10T18:03:13",
+ "job": "F79BDC2A-F4C3-11F1-9BF0-E0FDD3DBCFC4",
+ "parameters": {
+  "calculate_starting_fuel": 1,
+  "capacity": 25000,
+  "capacity_used": 25000,
+  "current_fuel": 0,
+  "destination_systems": [
+   {
+    "id64": 10461677819,
+    "name": "HIP 58832",
+    "x": -111.6875,
+    "y": 5319.21875,
+    "z": -1115.375
+   }
+  ],
+  "mass": 25000,
+  "refuel_destinations": [],
+  "source_system": {
+   "id64": 1458376217306,
+   "name": "Sowiio",
+   "x": 56.4375,
+   "y": -74.03125,
+   "z": 22.375
+  },
+  "tritium_amount": 0
+ },
+ "result": {
+  "calculate_starting_fuel": true,
+  "capacity": 25000,
+  "capacity_used": 25000,
+  "destinations": [
+   {
+    "id64": 10461677819,
+    "name": "HIP 58832",
+    "x": -111.6875,
+    "y": 5319.21875,
+    "z": -1115.375
+   }
+  ],
+  "fuel_loaded": 0,
+  "jumps": [
+   {
+    "distance": 0,
+    "distance_to_destination": 5514.51599332389,
+    "fuel_in_tank": 1000,
+    "fuel_used": 0,
+    "has_icy_ring": false,
+    "id64": "1458376217306",
+    "is_desired_destination": 1,
+    "is_system_pristine": false,
+    "must_restock": 0,
+    "name": "Sowiio",
+    "restock_amount": 0,
+    "tritium_in_market": 0,
+    "x": 56.4375,
+    "y": -74.03125,
+    "z": 22.375
+   },
+   {
+    "distance": 493.132873535156,
+    "distance_to_destination": 5036.70506386771,
+    "fuel_in_tank": 869,
+    "fuel_used": 131,
+    "has_icy_ring": false,
+    "id64": "673103291793",
+    "is_desired_destination": 0,
+    "is_system_pristine": false,
+    "must_restock": 0,
+    "name": "Wregoe NV-T b46-0",
+    "restock_amount": 0,
+    "tritium_in_market": 0,
+    "x": 157.46875,
+    "y": 400.96875,
+    "z": -63.34375
+   },
+   {
+    "distance": 498.98193359375,
+    "distance_to_destination": 4551.89966621509,
+    "fuel_in_tank": 737,
+    "fuel_used": 132,
+    "has_icy_ring": false,
+    "id64": "216686315867",
+    "is_desired_destination": 0,
+    "is_system_pristine": false,
+    "must_restock": 0,
+    "name": "Wregoe ZR-I d10-6",
+    "restock_amount": 0,
+    "tritium_in_market": 0,
+    "x": 243.3125,
+    "y": 883.21875,
+    "z": -158.46875
+   },
+   {
+    "distance": 493.001556396484,
+    "distance_to_destination": 4097.78328318342,
+    "fuel_in_tank": 607,
+    "fuel_used": 130,
+    "has_icy_ring": true,
+    "id64": "84524700314",
+    "is_desired_destination": 0,
+    "is_system_pristine": true,
+    "must_restock": 0,
+    "name": "Plaa Trua HS-S c17-0",
+    "restock_amount": 0,
+    "tritium_in_market": 0,
+    "x": 383.6875,
+    "y": 1333.90625,
+    "z": -300.6875
+   },
+   {
+    "distance": 462.412322998047,
+    "distance_to_destination": 2471.43287330763,
+    "fuel_in_tank": 939,
+    "fuel_used": 121,
+    "has_icy_ring": false,
+    "id64": "10645784899",
+    "is_desired_destination": 0,
+    "is_system_pristine": false,
+    "must_restock": 1,
+    "name": "HD 102897",
+    "restock_amount": 826,
+    "tritium_in_market": 0,
+    "x": 801.84375,
+    "y": 3135.46875,
+    "z": -404.96875
+   },
+   {
+    "distance": 390.934387207031,
+    "distance_to_destination": 0,
+    "fuel_in_tank": 0,
+    "fuel_used": 103,
+    "has_icy_ring": false,
+    "id64": "10461677819",
+    "is_desired_destination": 1,
+    "is_system_pristine": true,
+    "must_restock": 0,
+    "name": "HIP 58832",
+    "restock_amount": 0,
+    "tritium_in_market": 0,
+    "x": -111.6875,
+    "y": 5319.21875,
+    "z": -1115.375
+   }
+  ],
+  "mass": 25000,
+  "refuel_destinations": [],
+  "source": {
+   "id64": 1458376217306,
+   "name": "Sowiio",
+   "x": 56.4375,
+   "y": -74.03125,
+   "z": 22.375
+  },
+  "tritium_stored": 0
+ },
+ "state": "completed",
+ "status": "ok",
+ "updated_at": "2026-12-10T18:03:14"
+}

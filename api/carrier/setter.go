@@ -8,6 +8,7 @@ import (
 	"ruehrstaat-backend/serialize"
 	"ruehrstaat-backend/services/carrier"
 	"ruehrstaat-backend/services/logistics"
+	"ruehrstaat-backend/services/timetable"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -202,6 +203,7 @@ func updateCarrierOverride(c *gin.Context) {
 		return
 	}
 	logistics.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
+	timetable.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
 
 	s := (&serialize.CarrierSerializer{}).ParseFlags(c)
 	withFuelReserve(c, s, &cr)
@@ -348,6 +350,7 @@ func updateCarrier(c *gin.Context) {
 		return
 	}
 	logistics.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
+	timetable.NotifyCarrier(c.Request.Context(), db.DB, cr.ID)
 
 	s := (&serialize.CarrierSerializer{}).ParseFlags(c)
 	withFuelReserve(c, s, &cr)

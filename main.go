@@ -17,9 +17,11 @@ import (
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/logging"
 	"ruehrstaat-backend/services/commodity"
+	"ruehrstaat-backend/services/live"
 	"ruehrstaat-backend/services/logistics"
 	"ruehrstaat-backend/services/media"
 	"ruehrstaat-backend/services/moria"
+	"ruehrstaat-backend/services/timetable"
 	"runtime"
 	"slices"
 	"strconv"
@@ -151,10 +153,12 @@ func setup() (*octanox.Instance, error) {
 		return nil, err
 	}
 
-	// Live logistics updates reach every API instance through Redis.
-	logistics.StartBridge(context.Background())
+	// Live updates (logistics, timetables) reach every API instance through Redis.
+	live.StartBridge(context.Background())
 	// Pages showing a jumping carrier learn of its departure even when nobody uploads it.
-	logistics.StartDepartureWatch(db.DB)
+	logistics.StartDepartureWatch(db.DB, timetable.NotifyCarrier)
+	// Timetables learn of owners who forget to plot the next jump.
+	timetable.StartWatch(db.DB)
 
 	log.Println("Startup phase: commodities")
 	if err := commodity.Sync(context.Background(), db.DB); err != nil {
@@ -204,7 +208,7 @@ func setup() (*octanox.Instance, error) {
 		}*/
 
 	// End open /live streams before the drain so it can finish.
-	app.Hook(hook.Hook_Shutdown, func(*octanox.Instance) { logistics.Close() })
+	app.Hook(hook.Hook_Shutdown, func(*octanox.Instance) { live.Close() })
 	app.Hook(hook.Hook_AfterShutdown, func(*octanox.Instance) {
 		if useSentry {
 			sentry.Flush(2 * time.Second)

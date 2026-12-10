@@ -83,6 +83,10 @@ func Initialize() error {
 			&entities.CommunityGoalPlayer{},
 			&entities.CarrierCargo{},
 			&entities.CommanderCargo{},
+			&entities.CarrierRoute{},
+			&entities.CarrierRouteStop{},
+			&entities.CarrierRouteNotice{},
+			&entities.CarrierJumpSample{},
 		)
 		if err != nil {
 			return fmt.Errorf("auto migrate database schema: %w", err)

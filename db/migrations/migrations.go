@@ -48,6 +48,7 @@ var migrations = []Migration{
 	migrationCommanderCargoPerCommander,
 	migrationOctanoxAuthColumns,
 	migrationAPITokenSHA512,
+	migrationTimetables,
 }
 
 type runtimeSchemaRequirement struct {
