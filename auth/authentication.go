@@ -212,6 +212,15 @@ func CompleteLoginWithOTP(c *gin.Context, state string, code string) (*TokenPair
 	if err != nil {
 		return nil, noxError(c, err, ErrUserOtpWrong)
 	}
+	// A password change that committed between the check above and the new session revoked every
+	// session but this one, so check again and drop the new session if the password changed.
+	if err := checkPendingLoginPassword(c, challengeID); err != nil {
+		if revokeErr := (sessionStore{}).RevokeSession(c.Request.Context(), outcome.Tokens.SessionID); revokeErr != nil {
+			_ = c.Error(revokeErr)
+			return nil, ErrServer
+		}
+		return nil, err
+	}
 	return tokenPairFrom(outcome.Tokens)
 }
 
