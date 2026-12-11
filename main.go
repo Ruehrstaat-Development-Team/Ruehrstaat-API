@@ -31,6 +31,7 @@ import (
 	"github.com/getsentry/sentry-go"
 	sentrygin "github.com/getsentry/sentry-go/gin"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 	_ "github.com/joho/godotenv/autoload"
 	"github.com/sevenitynet/octanox"
@@ -157,6 +158,8 @@ func setup() (*octanox.Instance, error) {
 	live.StartBridge(context.Background())
 	// Pages showing a jumping carrier learn of its departure even when nobody uploads it.
 	logistics.StartDepartureWatch(db.DB, timetable.NotifyCarrier)
+	// Operations showing a carrier's timetable follow it.
+	timetable.RoutesChanged = func(ctx context.Context, ids []uuid.UUID) { logistics.NotifyRoutes(ctx, db.DB, ids...) }
 	// Timetables learn of owners who forget to plot the next jump.
 	timetable.StartWatch(db.DB)
 

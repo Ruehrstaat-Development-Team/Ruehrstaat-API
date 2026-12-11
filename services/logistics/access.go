@@ -36,6 +36,12 @@ func CanMovePhase(user *entities.User, op *entities.LogisticsOperation, carrierO
 	return false
 }
 
+// CanLinkRoute: a carrier's timetable is linked to an operation by those who manage the carrier
+// and those who edit the operation, who plan the run.
+func CanLinkRoute(user *entities.User, carrier *entities.Carrier, op *entities.LogisticsOperation) bool {
+	return CanManageCarrier(user, carrier) || CanEditOperation(user, op)
+}
+
 // CanManageCarrier: a carrier is added to or removed from operations, and its space set, by
 // its owner or an admin; the operation's creator and staff may remove it too.
 func CanManageCarrier(user *entities.User, carrier *entities.Carrier) bool {

@@ -48,6 +48,14 @@ func NotifyCarrier(ctx context.Context, tx *gorm.DB, carrierID uuid.UUID) {
 	notifyWhere(ctx, tx.Model(&entities.OperationCarrier{}).Where("carrier_id = ?", carrierID), "operation_id")
 }
 
+// NotifyRoutes notifies the operations whose carriers link one of these timetables.
+func NotifyRoutes(ctx context.Context, tx *gorm.DB, routeIDs ...uuid.UUID) {
+	if len(routeIDs) == 0 {
+		return
+	}
+	notifyWhere(ctx, tx.Model(&entities.OperationCarrier{}).Where("route_id IN ?", routeIDs), "operation_id")
+}
+
 // NotifyUser notifies the operations a commander takes part in.
 func NotifyUser(ctx context.Context, tx *gorm.DB, userID uuid.UUID) {
 	notifyWhere(ctx, tx.Model(&entities.OperationParticipant{}).Where("user_id = ?", userID), "operation_id")

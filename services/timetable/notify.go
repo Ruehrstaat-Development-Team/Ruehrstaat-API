@@ -2,6 +2,7 @@ package timetable
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"ruehrstaat-backend/db/entities"
@@ -14,12 +15,19 @@ import (
 // BoardKey is what the departures board subscribes to: every timetable change notifies it.
 var BoardKey = uuid.MustParse("6c1f3e0a-5b8e-4d1e-9a7c-0b0a2d000001")
 
+// RoutesChanged, when set (main sets it), hears every timetable change too: pages elsewhere
+// that show these timetables, like logistics operations, look again.
+var RoutesChanged func(ctx context.Context, ids []uuid.UUID)
+
 // NotifyRoutes tells the pages of these timetables, and the board, to look again.
 func NotifyRoutes(ctx context.Context, ids ...uuid.UUID) {
 	if len(ids) == 0 {
 		return
 	}
-	live.Notify(ctx, append(ids, BoardKey)...)
+	if RoutesChanged != nil {
+		RoutesChanged(ctx, ids)
+	}
+	live.Notify(ctx, append(slices.Clone(ids), BoardKey)...)
 }
 
 // NotifyCarrier notifies the timetables showing the carrier: where it is or goes changed.

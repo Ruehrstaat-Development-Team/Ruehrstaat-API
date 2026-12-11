@@ -9,6 +9,7 @@ import (
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/services/commodity"
 	"ruehrstaat-backend/services/galaxy"
+	"ruehrstaat-backend/services/timetable"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -179,6 +180,9 @@ type CarrierView struct {
 	SpaceCap *int64 `json:"spaceCap"`
 	// Journal time of the carrier management visit the space is counted from.
 	SpaceSeenAt *time.Time `json:"spaceSeenAt"`
+	// The carrier's timetable for the operation, as the departures board shows it; nil when
+	// none is linked (or it was deleted).
+	Route *timetable.SummaryView `json:"route"`
 }
 
 type PhaseChangeView struct {
@@ -331,6 +335,16 @@ func loadMany(tx *gorm.DB, operations []entities.LogisticsOperation, viewer *ent
 	if err := tx.Where("operation_id IN ?", ids).Order("added_at").Find(&opCarriers).Error; err != nil {
 		return nil, err
 	}
+	var routeIDs []uuid.UUID
+	for _, oc := range opCarriers {
+		if oc.RouteID != nil {
+			routeIDs = append(routeIDs, *oc.RouteID)
+		}
+	}
+	routes, err := timetable.LoadSummaries(tx, routeIDs, now)
+	if err != nil {
+		return nil, err
+	}
 	var sales []saleSum
 	if err := tx.Model(&entities.LogisticsSale{}).Select("operation_id, user_id, commodity, SUM(count) AS count, SUM(count * price) AS credits").
 		Where("operation_id IN ?", ids).Group("operation_id, user_id, commodity").Scan(&sales).Error; err != nil {
@@ -471,6 +485,11 @@ func loadMany(tx *gorm.DB, operations []entities.LogisticsOperation, viewer *ent
 				owners = append(owners, *c.OwnerID)
 			}
 			cv := carrierView(c, oc, cargo[c.ID], commodities, &op, users, now)
+			if oc.RouteID != nil {
+				if row, ok := routes[*oc.RouteID]; ok {
+					cv.Route = &row
+				}
+			}
 			cv.OtherOperations = others.carriers[c.ID].without(op.ID)
 			if cv.Room != nil {
 				room += *cv.Room

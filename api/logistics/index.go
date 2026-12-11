@@ -27,6 +27,7 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	group.DELETE("/operations/:id/participants/me", leaveOperation)
 	group.PUT("/operations/:id/carriers/:carrierId", addCarrier)
 	group.DELETE("/operations/:id/carriers/:carrierId", removeCarrier)
+	group.PUT("/operations/:id/carriers/:carrierId/route", linkRoute)
 	group.GET("/operations/:id/live", liveOperation)
 	group.GET("/sites", listSites)
 	group.GET("/goals", listGoals)

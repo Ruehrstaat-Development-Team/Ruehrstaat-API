@@ -322,11 +322,48 @@ func LoadBoard(tx *gorm.DB, filter BoardFilter, now time.Time) (*BoardView, erro
 	if err != nil {
 		return nil, err
 	}
-	board := &BoardView{Countdown: countdownView(p), Timetables: []SummaryView{}}
-	if len(routes) == 0 {
-		return board, nil
+	rows, err := summaries(tx, routes, p)
+	if err != nil {
+		return nil, err
 	}
+	sortBoard(rows)
+	return &BoardView{Countdown: countdownView(p), Timetables: rows}, nil
+}
 
+// LoadSummaries builds the board rows of these timetables, by id; deleted ones are missing.
+func LoadSummaries(tx *gorm.DB, ids []uuid.UUID, now time.Time) (map[uuid.UUID]SummaryView, error) {
+	rows := map[uuid.UUID]SummaryView{}
+	if len(ids) == 0 {
+		return rows, nil
+	}
+	var routes []entities.CarrierRoute
+	if err := tx.Where("id IN ?", ids).Find(&routes).Error; err != nil {
+		return nil, err
+	}
+	if len(routes) == 0 {
+		return rows, nil
+	}
+	p, err := LoadPredictor(tx, now)
+	if err != nil {
+		return nil, err
+	}
+	list, err := summaries(tx, routes, p)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range list {
+		rows[row.ID] = row
+	}
+	return rows, nil
+}
+
+// summaries builds the board rows of routes, in their order; routes whose carrier was deleted
+// are left out.
+func summaries(tx *gorm.DB, routes []entities.CarrierRoute, p *Predictor) ([]SummaryView, error) {
+	rows := []SummaryView{}
+	if len(routes) == 0 {
+		return rows, nil
+	}
 	ids := make([]uuid.UUID, len(routes))
 	carrierIDs := make([]uuid.UUID, len(routes))
 	for i, r := range routes {
@@ -358,10 +395,9 @@ func LoadBoard(tx *gorm.DB, filter BoardFilter, now time.Time) (*BoardView, erro
 		if c == nil || len(stops) < 2 {
 			continue // the carrier was deleted
 		}
-		board.Timetables = append(board.Timetables, summary(r, c, stops, notices[r.ID], p))
+		rows = append(rows, summary(r, c, stops, notices[r.ID], p))
 	}
-	sortBoard(board.Timetables)
-	return board, nil
+	return rows, nil
 }
 
 func summary(r entities.CarrierRoute, c *entities.Carrier, stops []entities.CarrierRouteStop, notices []entities.CarrierRouteNotice, p *Predictor) SummaryView {

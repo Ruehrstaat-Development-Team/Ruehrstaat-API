@@ -747,6 +747,79 @@ func changeCarrier(c *gin.Context, add bool) {
 	respondOK(c, id, user)
 }
 
+type routeBody struct {
+	// One of the carrier's timetables; null unlinks it.
+	RouteID *uuid.UUID `json:"routeId"`
+}
+
+// PUT /logistics/operations/:id/carriers/:carrierId/route {routeId}: the carrier's owner, an
+// admin or the operation's creator links one of the carrier's timetables, which the operation
+// shows while it is underway, or with null unlinks it.
+func linkRoute(c *gin.Context) {
+	user, ok := member(c)
+	if !ok {
+		return
+	}
+	id, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	carrierID, ok := parseID(c, "carrierId")
+	if !ok {
+		return
+	}
+	body := routeBody{}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.Error(err)
+		errors.ReturnWithError(c, dtoerr.InvalidDTO)
+		return
+	}
+	op, ok := findOperation(c, db.DB, id)
+	if !ok {
+		return
+	}
+	cr := &entities.Carrier{}
+	if err := db.DB.Where("id = ?", carrierID).First(cr).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			errors.ReturnWithError(c, logistics.ErrCarrierNotFound)
+		} else {
+			internal(c, err)
+		}
+		return
+	}
+	if !logistics.CanLinkRoute(user, cr, op) {
+		errors.ReturnWithError(c, logistics.ErrCannotLinkRoute)
+		return
+	}
+	if body.RouteID != nil {
+		route := &entities.CarrierRoute{}
+		if err := db.DB.Where("id = ?", *body.RouteID).First(route).Error; err != nil {
+			if err == gorm.ErrRecordNotFound {
+				errors.ReturnWithError(c, logistics.ErrRouteNotFound)
+			} else {
+				internal(c, err)
+			}
+			return
+		}
+		if route.CarrierID != carrierID {
+			errors.ReturnWithError(c, logistics.ErrOtherCarriersRoute)
+			return
+		}
+	}
+
+	result := db.DB.Model(&entities.OperationCarrier{}).Where("operation_id = ? AND carrier_id = ?", id, carrierID).Update("route_id", body.RouteID)
+	if result.Error != nil {
+		internal(c, result.Error)
+		return
+	}
+	if result.RowsAffected == 0 {
+		errors.ReturnWithError(c, logistics.ErrCarrierNotJoined)
+		return
+	}
+	logistics.Notify(c.Request.Context(), id)
+	respondOK(c, id, user)
+}
+
 // GET /logistics/sites: construction sites commanders docked at with the app in the last 90
 // days, newest first, with the operations building them.
 func listSites(c *gin.Context) {

@@ -255,6 +255,9 @@ type OperationCarrier struct {
 	// Tonnes of the hold the owner gives the operation; nil while unknown. Taken from the
 	// carrier's free space when it joins, if the owner's app reported it.
 	Space *int64
+	// The carrier's timetable for the operation, if one is linked: the operation shows the
+	// route while it is underway.
+	RouteID *uuid.UUID `gorm:"type:uuid;index"`
 }
 
 func (OperationCarrier) TableName() string { return "logistics_operation_carriers" }
