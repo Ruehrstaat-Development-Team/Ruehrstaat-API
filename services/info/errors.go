@@ -25,11 +25,14 @@ var (
 	ErrFieldNotForType   = errors.New(1012, *ErrPackageInfo, 400, "", "This change doesn't apply to this kind of block")
 	ErrInvalidID         = errors.New(1013, *ErrPackageInfo, 400, "", "Invalid ID")
 	ErrNotAnImageBlock   = errors.New(1014, *ErrPackageInfo, 400, "", "Only image blocks take an image")
+	ErrImportTooLarge    = errors.New(1015, *ErrPackageInfo, 413, "", "The import is too large")
+	ErrImportEmpty       = errors.New(1016, *ErrPackageInfo, 400, "", "There is nothing to import")
 
 	ErrDocumentNotFound = errors.New(2001, *ErrPackageInfo, 404, "", "Document not found")
 	ErrBlockNotFound    = errors.New(2002, *ErrPackageInfo, 404, "", "Block not found")
 
 	ErrBlockVersionConflict = errors.New(3001, *ErrPackageInfo, 409, "", "Someone else changed this block in the meantime")
+	ErrDocumentExists       = errors.New(3002, *ErrPackageInfo, 409, "", "A document with this ID already exists")
 
 	ErrInternal = errors.NewWithInternalMessage(5001, *ErrPackageInfo, 500, "", "Internal Server Error", "In sentry there might be a more detailed error above")
 )

@@ -18,6 +18,7 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	infoApi.GET("/documents", viewerListDocuments)
 	infoApi.GET("/documents/:id", viewerGetDocument)
 	infoApi.POST("/documents", createDocument)
+	infoApi.POST("/import", importDocuments)
 	infoApi.PATCH("/documents/:id", updateDocument)
 	infoApi.DELETE("/documents/:id", deleteDocument)
 	infoApi.POST("/documents/:id/blocks", createBlock)
