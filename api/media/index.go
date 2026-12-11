@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"ruehrstaat-backend/auth"
 	"ruehrstaat-backend/db"
 	"ruehrstaat-backend/db/entities"
 	"ruehrstaat-backend/errors"
@@ -16,7 +17,19 @@ import (
 )
 
 func RegisterRoutes(api *gin.RouterGroup) {
+	api.GET("/media/quota", getUploadQuota)
 	api.GET("/media/:id/:variant", getMedia)
+}
+
+// getUploadQuota tells the signed-in user how many uploads are left this hour (admins: unlimited),
+// so a batch that would run into the limit can be refused before it starts.
+func getUploadQuota(c *gin.Context) {
+	user, err := auth.RequireSessionBoundAuth(c)
+	if err != nil {
+		errors.ReturnWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, media.QuotaFor(c.Request.Context(), user))
 }
 
 // getMedia serves an image size. Without a valid signature only public images are served;

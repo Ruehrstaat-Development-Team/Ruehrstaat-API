@@ -332,7 +332,7 @@ func uploadBlockImage(c *gin.Context) {
 		errors.ReturnWithError(c, info.ErrNotAnImageBlock)
 		return
 	}
-	if err := media.CheckUploadRate(c.Request.Context(), user.ID); err != nil {
+	if err := media.CheckUploadRate(c.Request.Context(), user); err != nil {
 		errors.ReturnWithError(c, err)
 		return
 	}

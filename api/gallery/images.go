@@ -162,7 +162,7 @@ func uploadImage(c *gin.Context) {
 		errors.ReturnWithError(c, rstErr)
 		return
 	}
-	if err := media.CheckUploadRate(c.Request.Context(), user.ID); err != nil {
+	if err := media.CheckUploadRate(c.Request.Context(), user); err != nil {
 		errors.ReturnWithError(c, err)
 		return
 	}

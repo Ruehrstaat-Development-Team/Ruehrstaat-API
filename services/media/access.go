@@ -55,12 +55,14 @@ func URLsFor(id uuid.UUID, public bool, now time.Time) URLs {
 
 const uploadsPerHour = 60
 
-// CheckUploadRate counts an upload against the user's hourly limit.
-func CheckUploadRate(ctx context.Context, userID uuid.UUID) *errors.RstError {
-	if cache.Redis == nil {
+func uploadRateKey(userID uuid.UUID) string { return "media:uploads:" + userID.String() }
+
+// CheckUploadRate counts an upload against the user's hourly limit. Admins have no limit and are not counted.
+func CheckUploadRate(ctx context.Context, user *entities.User) *errors.RstError {
+	if user.IsAdmin || cache.Redis == nil {
 		return nil
 	}
-	key := "media:uploads:" + userID.String()
+	key := uploadRateKey(user.ID)
 	count, err := cache.Redis.Incr(ctx, key).Result()
 	if err != nil {
 		return nil
@@ -72,4 +74,34 @@ func CheckUploadRate(ctx context.Context, userID uuid.UUID) *errors.RstError {
 		return ErrUploadRateLimited
 	}
 	return nil
+}
+
+// UploadQuota is what is left of a user's hourly upload limit.
+type UploadQuota struct {
+	// Admins, and servers without Redis, have no limit; the other fields are then zero.
+	Unlimited bool `json:"unlimited"`
+	Limit     int  `json:"limit"`
+	Remaining int  `json:"remaining"`
+	// When the count starts again; null while nothing was uploaded in the current hour.
+	ResetsAt *time.Time `json:"resetsAt"`
+}
+
+// QuotaFor reports the user's remaining uploads without counting one, so a client can refuse a batch
+// that would run into the limit before it starts.
+func QuotaFor(ctx context.Context, user *entities.User) UploadQuota {
+	if user.IsAdmin || cache.Redis == nil {
+		return UploadQuota{Unlimited: true}
+	}
+	quota := UploadQuota{Limit: uploadsPerHour, Remaining: uploadsPerHour}
+	key := uploadRateKey(user.ID)
+	count, err := cache.Redis.Get(ctx, key).Int()
+	if err != nil {
+		return quota // nothing counted yet (redis.Nil), or Redis is down and uploads aren't limited either
+	}
+	quota.Remaining = max(0, uploadsPerHour-count)
+	if ttl, err := cache.Redis.TTL(ctx, key).Result(); err == nil && ttl > 0 {
+		resets := time.Now().Add(ttl).UTC().Truncate(time.Second)
+		quota.ResetsAt = &resets
+	}
+	return quota
 }
