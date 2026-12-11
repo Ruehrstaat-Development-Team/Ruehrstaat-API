@@ -31,6 +31,18 @@ func TestPredictorWithoutSamples(t *testing.T) {
 	}
 }
 
+func TestOneFreakCountdownDoesNotSetTheLoad(t *testing.T) {
+	c := uuid.New()
+	samples := []Sample{sample(c, monday.Add(-time.Minute), 125*time.Minute)}
+	for minutes := 10; minutes <= 110; minutes += 25 {
+		samples = append(samples, sample(c, monday.Add(-time.Duration(minutes)*time.Minute), 24*time.Minute))
+	}
+	recent, n, _ := NewPredictor(samples, monday).Recent()
+	if n != 6 || recent != 24*time.Minute {
+		t.Fatalf("recent = %v from %d jumps", recent, n)
+	}
+}
+
 func TestPredictorWeighsRecentJumps(t *testing.T) {
 	c := uuid.New()
 	p := NewPredictor([]Sample{
@@ -40,13 +52,13 @@ func TestPredictorWeighsRecentJumps(t *testing.T) {
 		sample(c, monday.Add(-3*time.Hour), 15*time.Minute),
 		sample(c, monday.Add(time.Hour), 60*time.Minute),
 	}, monday)
-	mean, n, ok := p.Recent()
+	recent, n, ok := p.Recent()
 	if !ok || n != 2 {
 		t.Fatalf("recent: %d %v", n, ok)
 	}
-	// Weights 0.5^(10/30) and 0.5^(100/30).
-	near(t, "recent mean", mean, 28*time.Minute+26*time.Second, 5*time.Second)
-	near(t, "countdown now", p.Countdown(monday), mean, time.Second)
+	// Weights 0.5^(10/30) and 0.5^(100/30): the newer jump outweighs the older one.
+	near(t, "recent", recent, 30*time.Minute, time.Second)
+	near(t, "countdown now", p.Countdown(monday), recent, time.Second)
 	if p.Base() != 15*time.Minute || !p.HighLoad() {
 		t.Fatalf("base %v, high load %v", p.Base(), p.HighLoad())
 	}

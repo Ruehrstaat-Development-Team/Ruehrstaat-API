@@ -1,6 +1,7 @@
 package timetable
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"time"
@@ -62,7 +63,7 @@ func NewPredictor(samples []Sample, now time.Time) *Predictor {
 	var weekly [7 * 24][]time.Duration
 	var daily [24][]time.Duration
 	var all []time.Duration
-	var weightSum, weighted float64
+	var recent []weightedCountdown
 	for _, s := range sorted {
 		if s.RequestedAt.After(now) || now.Sub(s.RequestedAt) > ProfileWindow || s.Countdown <= 0 {
 			continue
@@ -72,9 +73,7 @@ func NewPredictor(samples []Sample, now time.Time) *Predictor {
 		daily[at.Hour()] = append(daily[at.Hour()], s.Countdown)
 		all = append(all, s.Countdown)
 		if age := now.Sub(s.RequestedAt); age <= recentWindow {
-			w := math.Pow(0.5, float64(age)/float64(recentHalfLife))
-			weightSum += w
-			weighted += w * float64(s.Countdown)
+			recent = append(recent, weightedCountdown{s.Countdown, math.Pow(0.5, float64(age)/float64(recentHalfLife))})
 			p.recentN++
 		}
 		if s.Turnaround != nil && *s.Turnaround > 0 && *s.Turnaround < MaxTurnaround {
@@ -97,9 +96,32 @@ func NewPredictor(samples []Sample, now time.Time) *Predictor {
 		}
 	}
 	if p.recentN >= minRecentSamples {
-		p.recent = time.Duration(weighted / weightSum)
+		p.recent = weightedMedian(recent)
 	}
 	return p
+}
+
+type weightedCountdown struct {
+	countdown time.Duration
+	weight    float64
+}
+
+// weightedMedian is the countdown half the weight lies at or below: newer jumps count more,
+// and one freak countdown (a jump left counting down for hours) doesn't drag it along.
+func weightedMedian(values []weightedCountdown) time.Duration {
+	slices.SortFunc(values, func(a, b weightedCountdown) int { return cmp.Compare(a.countdown, b.countdown) })
+	var total float64
+	for _, v := range values {
+		total += v.weight
+	}
+	var sum float64
+	for _, v := range values {
+		sum += v.weight
+		if sum >= total/2 {
+			return v.countdown
+		}
+	}
+	return values[len(values)-1].countdown
 }
 
 func hourOfWeek(t time.Time) int {
@@ -119,9 +141,9 @@ func median(values []time.Duration) *time.Duration {
 // Base is the game's countdown when it isn't busy: 15 minutes, or the shortest seen if shorter.
 func (p *Predictor) Base() time.Duration { return p.base }
 
-// Recent is the recency-weighted mean countdown of the last two hours, and how many jumps it
+// Recent is the recency-weighted median countdown of the last two hours, and how many jumps it
 // comes from; ok is false with too few of them.
-func (p *Predictor) Recent() (mean time.Duration, samples int, ok bool) {
+func (p *Predictor) Recent() (countdown time.Duration, samples int, ok bool) {
 	return p.recent, p.recentN, p.recentN >= minRecentSamples
 }
 
@@ -145,18 +167,18 @@ func (p *Predictor) Profile(at time.Time) time.Duration {
 func (p *Predictor) Countdown(at time.Time) time.Duration {
 	profile := p.Profile(at)
 	c := profile
-	if mean, _, ok := p.Recent(); ok {
+	if recent, _, ok := p.Recent(); ok {
 		ahead := max(at.Sub(p.now), 0)
 		w := math.Pow(0.5, float64(ahead)/float64(horizonHalfLife))
-		c = time.Duration(w*float64(mean) + (1-w)*float64(profile))
+		c = time.Duration(w*float64(recent) + (1-w)*float64(profile))
 	}
 	return max(c, p.base)
 }
 
 // HighLoad reports whether recent countdowns run well above the base.
 func (p *Predictor) HighLoad() bool {
-	mean, _, ok := p.Recent()
-	return ok && mean >= p.base+HighLoadMargin
+	recent, _, ok := p.Recent()
+	return ok && recent >= p.base+HighLoadMargin
 }
 
 // Turnaround predicts how long after arriving the carrier's owner plots the next jump: the

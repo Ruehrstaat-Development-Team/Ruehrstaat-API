@@ -156,6 +156,33 @@ func roundSecond(d time.Duration) time.Duration { return d.Round(time.Second) }
 
 // Compute builds the schedule of a route at the predictor's time.
 func Compute(departAt *time.Time, stops []Stop, p *Predictor, carrier uuid.UUID) Schedule {
+	sched := schedule(departAt, stops, p, carrier)
+	sched.tidy()
+	return sched
+}
+
+// tidy writes the times as pages read them: in UTC, to the second (forecasts carry the
+// fractions of the predicted countdowns).
+func (s *Schedule) tidy() {
+	for i := range s.Stops {
+		st := &s.Stops[i]
+		for _, t := range []**time.Time{&st.Planned.Arrival, &st.Planned.Departure, &st.Forecast.Arrival, &st.Forecast.Departure, &st.Actual.Arrival, &st.Actual.Departure} {
+			*t = tidyTime(*t)
+		}
+	}
+	s.Position.Departs = tidyTime(s.Position.Departs)
+	s.Position.NextDeparture = tidyTime(s.Position.NextDeparture)
+}
+
+func tidyTime(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	tidy := t.UTC().Round(time.Second)
+	return &tidy
+}
+
+func schedule(departAt *time.Time, stops []Stop, p *Predictor, carrier uuid.UUID) Schedule {
 	n := len(stops)
 	out := make([]StopSchedule, n)
 	if n == 0 {
