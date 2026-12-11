@@ -145,13 +145,18 @@ func progress(stops []entities.CarrierRouteStop, at int) float64 {
 }
 
 // offRoute is where the carrier is when the route doesn't have it there: neither at the stop
-// it last reached nor jumping to the next one.
+// it last reached nor jumping to the next one. A location recorded before the carrier reached
+// that stop is older than the jump there: until a journal records it somewhere else after
+// that, the jump went as the route says.
 func offRoute(c *entities.Carrier, stops []entities.CarrierRouteStop, pos Position) *string {
 	loc := c.CurrentLocation
 	if loc == "" || galaxy.InSystem(loc, stops[pos.Stop].Name) {
 		return nil
 	}
 	if pos.Pending != nil && galaxy.InSystem(loc, stops[*pos.Pending].Name) {
+		return nil
+	}
+	if arrived := stops[pos.Stop].ArrivedAt; arrived != nil && (c.LocationSince == nil || c.LocationSince.Before(*arrived)) {
 		return nil
 	}
 	// Before the first jump the carrier may still be on its way to the start.
