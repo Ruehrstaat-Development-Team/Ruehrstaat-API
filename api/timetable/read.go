@@ -124,6 +124,8 @@ type carrierChoice struct {
 	Callsign        string     `json:"callsign"`
 	CurrentLocation string     `json:"currentLocation"`
 	ActiveTimetable *uuid.UUID `json:"activeTimetable"`
+	// Space taken (t), null until the owner's app reported it.
+	UsedCapacity *int `json:"usedCapacity"`
 }
 
 // GET /timetables/carriers: the carriers the user may import a timetable for (their own; all
@@ -146,7 +148,7 @@ func importableCarriers(c *gin.Context) {
 	out := make([]carrierChoice, 0, len(list))
 	ids := make([]uuid.UUID, 0, len(list))
 	for _, cr := range list {
-		out = append(out, carrierChoice{ID: cr.ID, Name: cr.Name, Callsign: cr.Callsign, CurrentLocation: cr.CurrentLocation})
+		out = append(out, carrierChoice{ID: cr.ID, Name: cr.Name, Callsign: cr.Callsign, CurrentLocation: cr.CurrentLocation, UsedCapacity: cr.UsedSpace()})
 		ids = append(ids, cr.ID)
 	}
 	if len(ids) > 0 {

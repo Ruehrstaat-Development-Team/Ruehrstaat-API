@@ -84,6 +84,21 @@ type Carrier struct {
 	Category CarrierCategory `gorm:"type:varchar(255);not null;default:'other'"` // other, flagship, freighter, supportvessel
 }
 
+// UsedSpace is the space (t) the hold, the services and the ship and module packs take now,
+// without what buy orders reserve. nil until the owner's app reported it.
+func (c *Carrier) UsedSpace() *int {
+	if c.CargoSince == nil {
+		return nil
+	}
+	used := max(0, c.CargoUsed+c.CargoChange)
+	for _, part := range []*int{c.ServicesSpace, c.ShipPacksSpace, c.ModulePacksSpace} {
+		if part != nil {
+			used += *part
+		}
+	}
+	return &used
+}
+
 func (c *Carrier) AfterFind(tx *gorm.DB) (err error) {
 	c.Services = []CarrierService{}
 	for _, serviceName := range c.ServiceNames {

@@ -301,6 +301,93 @@ func TestImportErrors(t *testing.T) {
 	}
 }
 
+func TestPlotRoute(t *testing.T) {
+	w := newWorld(t)
+	defer func(plot func(context.Context, []string, int) (string, *errors.RstError), fetch func(context.Context, string) ([]byte, *errors.RstError), search func(context.Context, string) ([]string, *errors.RstError)) {
+		timetable.PlotSpansh, timetable.FetchSpansh, timetable.SearchSystems = plot, fetch, search
+	}(timetable.PlotSpansh, timetable.FetchSpansh, timetable.SearchSystems)
+
+	const job = "F79BDC2A-F4C3-11F1-9BF0-E0FDD3DBCFC4"
+	var asked []string
+	var used, plots int
+	var refusal, fetched *errors.RstError
+	timetable.PlotSpansh = func(_ context.Context, systems []string, capacity int) (string, *errors.RstError) {
+		plots++
+		asked, used = systems, capacity
+		return job, refusal
+	}
+	timetable.FetchSpansh = func(context.Context, string) ([]byte, *errors.RstError) { return w.route, fetched }
+	plot := func(s session, systems string, capacity int) (int, map[string]any) {
+		return w.web(s, http.MethodPost, "/timetables/plots", fmt.Sprintf(`{"carrierId":"%s","systems":%s,"capacityUsed":%d}`, w.carrier, systems, capacity))
+	}
+	const systems = `[" Sowiio","HIP 58832"]`
+
+	// Only who may import a route may plot one.
+	code, body := plot(w.member, systems, 0)
+	w.fails(http.StatusForbidden, codeOf(timetable.ErrNotOwner), code, body)
+	code, body = plot(w.owner, `["Sowiio"]`, 0)
+	w.fails(http.StatusBadRequest, codeOf(timetable.ErrInvalidSystems), code, body)
+	code, body = plot(w.owner, systems, 25001)
+	w.fails(http.StatusBadRequest, codeOf(timetable.ErrInvalidCapacity), code, body)
+	if plots != 0 {
+		t.Fatalf("spansh was asked %d times for refused routes", plots)
+	}
+
+	// Plot, wait, read, import.
+	if got := w.ok(plot(w.owner, systems, 12000)); got["job"] != job || strings.Join(asked, "|") != "Sowiio|HIP 58832" || used != 12000 {
+		t.Fatalf("plot = %v, asked for %v with %d t", got, asked, used)
+	}
+	fetched = timetable.ErrRouteNotReady
+	if got := w.ok(w.web(w.owner, http.MethodGet, "/timetables/plots/"+job, "")); got["ready"] != false {
+		t.Fatalf("while plotting = %v", got)
+	}
+	fetched = nil
+	got := w.ok(w.web(w.owner, http.MethodGet, "/timetables/plots/"+job, ""))
+	if got["ready"] != true || got["jumps"] != 5.0 || fmt.Sprint(got["systems"]) != "[Sowiio HIP 58832]" || got["tritiumUsed"].(float64) <= 0 {
+		t.Fatalf("plotted = %v", got)
+	}
+	view := w.ok(w.web(w.owner, http.MethodPost, "/timetables", fmt.Sprintf(`{"carrierId":"%s","spanshUrl":"%s"}`, w.carrier, job)))
+	if view["jumps"] != 5.0 || view["spanshJob"] != job {
+		t.Fatalf("imported = %v", view)
+	}
+
+	// Spansh's refusals reach the user.
+	refusal = timetable.ErrUnknownStart
+	code, body = plot(w.owner, systems, 0)
+	w.fails(http.StatusBadRequest, codeOf(timetable.ErrUnknownStart), code, body)
+	fetched = timetable.ErrNoRoute
+	code, body = w.web(w.owner, http.MethodGet, "/timetables/plots/"+job, "")
+	w.fails(http.StatusBadRequest, codeOf(timetable.ErrNoRoute), code, body)
+	code, body = w.web(w.owner, http.MethodGet, "/timetables/plots/nonsense", "")
+	w.fails(http.StatusBadRequest, codeOf(timetable.ErrInvalidLink), code, body)
+	if code, _ = w.public("/timetables/plots/" + job); code != http.StatusUnauthorized {
+		t.Fatalf("a visitor gets %d", code)
+	}
+
+	// The system a carrier parked at a planet is in, without asking spansh; suggestions ask it.
+	timetable.SearchSystems = func(_ context.Context, text string) ([]string, *errors.RstError) {
+		return []string{text + " 1"}, nil
+	}
+	if _, body := w.web(w.owner, http.MethodGet, "/timetables/systems?at=ICZ+CB-W+b2-7+5+a", ""); body["raw"] != `["ICZ CB-W b2-7"]` {
+		t.Fatalf("at = %v", body)
+	}
+	if _, body := w.web(w.owner, http.MethodGet, "/timetables/systems?q=HIP", ""); body["raw"] != `["HIP 1"]` {
+		t.Fatalf("suggestions = %v", body)
+	}
+	if _, body := w.web(w.owner, http.MethodGet, "/timetables/systems?q=H", ""); body["raw"] != `[]` {
+		t.Fatalf("suggestions for one letter = %v", body)
+	}
+
+	// Two plots reached spansh so far; the hour allows 30.
+	refusal = nil
+	for range 28 {
+		w.ok(plot(w.owner, systems, 0))
+	}
+	code, body = plot(w.owner, systems, 0)
+	w.fails(http.StatusTooManyRequests, codeOf(timetable.ErrTooManyPlots), code, body)
+	w.ok(plot(w.admin, systems, 0))
+}
+
 func TestPlanLayovers(t *testing.T) {
 	w := newWorld(t)
 	view := w.importRoute("")

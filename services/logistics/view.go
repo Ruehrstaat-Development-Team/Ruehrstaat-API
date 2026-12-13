@@ -700,15 +700,11 @@ func carrierView(c entities.Carrier, oc entities.OperationCarrier, cargo []entit
 // transfers stored since, plus the space the carrier's buy orders for those commodities
 // reserve for them. nil until the owner's app reported the space.
 func operationRoom(c entities.Carrier, commodities map[string]bool) *int64 {
-	if c.CargoSince == nil || c.CargoSpace <= 0 {
+	taken := c.UsedSpace()
+	if taken == nil || c.CargoSpace <= 0 {
 		return nil
 	}
-	used := int64(max(0, c.CargoUsed+c.CargoChange))
-	for _, part := range []*int{c.ServicesSpace, c.ShipPacksSpace, c.ModulePacksSpace} {
-		if part != nil {
-			used += int64(*part)
-		}
-	}
+	used := int64(*taken)
 	// Buy orders reserve space. Trades after the market was seen lower its orders, so they are
 	// current unless the owner changed them since; then the reserve from the visit counts.
 	var reserved, ours int64

@@ -1,4 +1,4 @@
-// Package timetable serves carriers' timetables: routes imported from spansh, shown like a
+// Package timetable serves carriers' timetables: routes plotted by spansh, shown like a
 // railway timetable with planned and forecast times. Everyone may read them; the carrier's
 // owner and admins import and plan them.
 package timetable
@@ -26,6 +26,9 @@ func RegisterRoutes(api *gin.RouterGroup) {
 
 	group := api.Group("/timetables")
 	group.GET("/carriers", importableCarriers)
+	group.GET("/systems", findSystems)
+	group.POST("/plots", plotRoute)
+	group.GET("/plots/:job", getPlot)
 	group.POST("", importTimetable)
 	group.GET("/:id", getTimetable)
 	group.PATCH("/:id", updateTimetable)
